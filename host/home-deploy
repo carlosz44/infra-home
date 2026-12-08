@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# Deploys one app on this guest. Runs as root through the deploy user's forced command:
+#   home-deploy <app> "<request>"
+# Requests:
+#   upload-compose                          stdin: the app's compose file
+#   upload-env                              stdin: the app's .env
+#   deploy <tag> <registry-user> [<url>]    stdin: a registry token, or nothing
+#   rollback
+#   status
+set -euo pipefail
+
+REGISTRY=${HOME_DEPLOY_REGISTRY:-/etc/home-deploy/registry.conf}
+POLICY=${HOME_DEPLOY_POLICY:-/usr/local/lib/home-deploy/policy.jq}
+SRV=${HOME_DEPLOY_SRV:-/srv}
+MAX_UPLOAD=262144
+HEALTH_TRIES=${HOME_DEPLOY_HEALTH_TRIES:-30}
+
+die() { printf 'home-deploy: %s\n' "$*" >&2; exit 1; }
+say() { printf '==> %s\n' "$*"; }
+
+valid_app() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]]; }
+valid_tag() { [[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; }
+valid_user() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$ ]]; }
+valid_url() { [[ $1 =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]]; }
+
+# Sets GUEST, PORT and HEALTH for an app, or fails.
+lookup() {
+  local a g p h
+  while read -r a g p h _; do
+    [[ -z $a || $a == \#* ]] && continue
+    if [[ $a == "$1" ]]; then
+      GUEST=$g PORT=$p HEALTH=$h
+      return 0
+    fi
+  done <"$REGISTRY"
+  return 1
+}
+
+# Reads at most MAX_UPLOAD bytes of stdin into a file.
+receive() {
+  local target=$1 tmp
+  tmp=$(mktemp "$target.XXXXXX")
+  head -c $((MAX_UPLOAD + 1)) >"$tmp"
+  if (($(wc -c <"$tmp") > MAX_UPLOAD)); then
+    rm -f "$tmp"
+    die "upload is larger than $MAX_UPLOAD bytes"
+  fi
+  [[ -s $tmp ]] || { rm -f "$tmp"; die "upload is empty"; }
+  chmod "$2" "$tmp"
+  mv "$tmp" "$target"
+}
+
+set_tag() {
+  local file=$1 tag=$2
+  { grep -v '^IMAGE_TAG=' "$file" || true; printf 'IMAGE_TAG=%s\n' "$tag"; } >"$file.tmp"
+  chmod 600 "$file.tmp"
+  mv "$file.tmp" "$file"
+}
+
+current_tag() { sed -n 's/^IMAGE_TAG=//p' "$DIR/.env" 2>/dev/null | tail -n 1; }
+
+compose() { docker compose -p "$APP" --project-directory "$DIR" -f "$DIR/compose.yaml" "$@"; }
+
+has_service() {
+  local services
+  services=$(compose --profile deploy config --services) || die "can't list the services in compose.yaml"
+  grep -qx -- "$1" <<<"$services"
+}
+
+check_policy() {
+  local json problems
+  json=$(docker compose --project-directory "$NEXT" -f "$NEXT/compose.yaml" \
+    --profile deploy config --format json 2>/dev/null) || die "compose file does not parse"
+  problems=$(jq -r --arg app "$APP" --arg port "$PORT" --arg dir "$DIR" -f "$POLICY" <<<"$json")
+  if [[ -n $problems ]]; then
+    printf 'home-deploy: the compose file breaks the conventions:\n%s\n' "$problems" >&2
+    exit 1
+  fi
+}
+
+wait_healthy() {
+  local url=$1 n
+  for ((n = 1; n <= HEALTH_TRIES; n++)); do
+    curl -fsS --max-time 5 -o /dev/null "$url" && return 0
+    sleep 3
+  done
+  return 1
+}
+
+pull() {
+  local user=$1 token=""
+  [[ -t 0 ]] || token=$(head -c 4096)
+  if [[ -n $token ]]; then
+    DOCKER_CONFIG=$(mktemp -d)
+    export DOCKER_CONFIG
+    printf '%s' "$token" | docker login ghcr.io -u "$user" --password-stdin >/dev/null
+  fi
+  local status=0
+  docker compose -p "$APP" --project-directory "$NEXT" -f "$NEXT/compose.yaml" \
+    --profile deploy pull --quiet || status=$?
+  if [[ -n ${DOCKER_CONFIG:-} ]]; then
+    rm -rf "$DOCKER_CONFIG"
+    unset DOCKER_CONFIG
+  fi
+  return $status
+}
+
+save_current() {
+  rm -rf "$STATE/prev"
+  mkdir -p "$STATE/prev"
+  cp -p "$DIR/compose.yaml" "$DIR/.env" "$STATE/prev/"
+}
+
+install_next() {
+  install -m 644 "$NEXT/compose.yaml" "$DIR/compose.yaml"
+  install -m 600 "$NEXT/.env" "$DIR/.env"
+}
+
+restore_prev() {
+  install -m 644 "$STATE/prev/compose.yaml" "$DIR/compose.yaml"
+  install -m 600 "$STATE/prev/.env" "$DIR/.env"
+}
+
+record() { printf '%s %s %s\n' "$(date -u +%FT%TZ)" "$1" "$2" >>"$STATE/history"; }
+
+# Puts the previous files back and starts them. Only called after the new files were installed.
+roll_back() {
+  local reason=$1
+  if [[ ! -f $STATE/prev/compose.yaml ]]; then
+    record "$TAG" "failed: $reason"
+    die "$reason. This was the first deploy, so there is nothing to roll back to"
+  fi
+  say "rolling back to $(sed -n 's/^IMAGE_TAG=//p' "$STATE/prev/.env" | tail -n 1)"
+  restore_prev
+  compose up -d --wait --wait-timeout 180 --remove-orphans || true
+  record "$TAG" "rolled back: $reason"
+  if [[ $MIGRATED == 1 ]]; then
+    die "$reason. Rolled back the containers, but the migration already ran. Restore the pre-deploy backup if the old version can't read the new schema"
+  fi
+  die "$reason. Rolled back"
+}
+
+do_deploy() {
+  local user=$2 url=${3:-}
+  TAG=$1
+  MIGRATED=0
+  valid_tag "$TAG" || die "bad image tag"
+  valid_user "$user" || die "bad registry user"
+  [[ -z $url ]] || valid_url "$url" || die "bad url"
+  [[ $HEALTH != - ]] || die "$APP has no health path in the registry"
+
+  local first=0
+  [[ -f $DIR/compose.yaml ]] || first=1
+  mkdir -p "$NEXT"
+  [[ -f $NEXT/compose.yaml ]] || cp "$DIR/compose.yaml" "$NEXT/compose.yaml" 2>/dev/null ||
+    die "no compose file: run upload-compose first"
+  if [[ ! -f $NEXT/.env ]]; then
+    if [[ -f $DIR/.env ]]; then cp "$DIR/.env" "$NEXT/.env"; else : >"$NEXT/.env"; fi
+  fi
+  set_tag "$NEXT/.env" "$TAG"
+
+  say "checking the compose file"
+  check_policy
+  say "pulling $TAG"
+  pull "$user" || die "pull failed, nothing changed"
+
+  ((first)) || save_current
+  install_next
+
+  if ((first == 0)) && has_service backup; then
+    say "backing up"
+    if ! compose --profile deploy run --rm backup; then
+      restore_prev
+      record "$TAG" "failed: backup"
+      die "backup failed, nothing changed"
+    fi
+  fi
+  if has_service migrate; then
+    say "migrating"
+    if ! compose --profile deploy run --rm migrate; then
+      ((first)) || restore_prev
+      record "$TAG" "failed: migration"
+      die "migration failed. The old containers still run. If it stopped partway, restore the pre-deploy backup"
+    fi
+    MIGRATED=1
+  fi
+
+  say "starting $TAG"
+  compose up -d --wait --wait-timeout 180 --remove-orphans || roll_back "containers did not start"
+  say "health check on port $PORT"
+  wait_healthy "http://127.0.0.1:$PORT$HEALTH" || roll_back "health check failed"
+  record "$TAG" ok
+
+  if [[ -n $url ]]; then
+    say "health check through the proxy"
+    wait_healthy "$url$HEALTH" || die "the app is healthy on port $PORT, but not through the proxy. Check edge"
+  fi
+  say "deployed $TAG"
+}
+
+do_rollback() {
+  [[ -f $STATE/prev/compose.yaml ]] || die "nothing to roll back to"
+  TAG=$(current_tag)
+  local swap
+  swap=$(mktemp -d)
+  cp -p "$DIR/compose.yaml" "$DIR/.env" "$swap/"
+  restore_prev
+  rm -rf "$STATE/prev"
+  mv "$swap" "$STATE/prev"
+  compose up -d --wait --wait-timeout 180 --remove-orphans
+  wait_healthy "http://127.0.0.1:$PORT$HEALTH" || die "rolled back to $(current_tag), but it is not healthy"
+  record "$(current_tag)" "rollback from $TAG"
+  say "rolled back to $(current_tag). The database was not touched"
+}
+
+do_status() {
+  printf 'tag: %s\n' "$(current_tag)"
+  compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Image}}'
+  [[ -f $STATE/history ]] && tail -n 5 "$STATE/history"
+  return 0
+}
+
+main() {
+  (($# == 2)) || die "usage: home-deploy <app> \"<request>\""
+  APP=$1
+  valid_app "$APP" || die "bad app name"
+  lookup "$APP" || die "$APP is not in $REGISTRY"
+  [[ $GUEST == "$(hostname -s)" ]] || die "$APP runs on $GUEST, not on $(hostname -s)"
+  DIR=$SRV/$APP
+  STATE=$DIR/.deploy
+  NEXT=$STATE/next
+  [[ -d $DIR ]] || die "$DIR does not exist"
+  mkdir -p "$STATE"
+  chmod 700 "$STATE"
+
+  exec 9>"$STATE/lock"
+  flock -w 600 9 || die "another deploy of $APP is running"
+
+  local -a request
+  read -r -a request <<<"$2"
+  case "${request[0]:-} ${#request[@]}" in
+    "upload-compose 1")
+      mkdir -p "$NEXT"
+      receive "$NEXT/compose.yaml" 644
+      ;;
+    "upload-env 1")
+      mkdir -p "$NEXT"
+      receive "$NEXT/.env" 600
+      ;;
+    "deploy 3" | "deploy 4")
+      trap 'rm -rf "$NEXT"' EXIT
+      do_deploy "${request[@]:1}"
+      ;;
+    "rollback 1") do_rollback ;;
+    "status 1") do_status ;;
+    *) die "unknown request" ;;
+  esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi

@@ -1,0 +1,183 @@
+name: Build and deploy
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: The app's name in apps/registry.conf
+        type: string
+        required: true
+      compose-file:
+        description: Compose file in the calling repo, installed as /srv/<app>/compose.yaml
+        type: string
+        default: deploy/compose.yaml
+      context:
+        description: Docker build context
+        type: string
+        default: .
+      dockerfile:
+        description: Dockerfile path. Empty means <context>/Dockerfile
+        type: string
+        default: ""
+      image:
+        description: Image name without a tag. Empty means ghcr.io/<calling repo>
+        type: string
+        default: ""
+      platforms:
+        type: string
+        default: linux/amd64
+      config:
+        description: Non-secret .env lines, written before the ENV_FILE secret
+        type: string
+        default: ""
+      deploy:
+        description: False builds and pushes the image without deploying it
+        type: boolean
+        default: true
+    secrets:
+      DEPLOY_HOST:
+        required: false
+      DEPLOY_SSH_KEY:
+        required: false
+      DEPLOY_KNOWN_HOSTS:
+        required: false
+      APP_URL:
+        required: false
+      ENV_FILE:
+        required: false
+    outputs:
+      image:
+        description: The image name, tagged with the commit SHA and latest
+        value: ${{ jobs.build.outputs.image }}
+
+env:
+  TS_CLIENT_ID: ""
+  TS_AUDIENCE: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image name
+        id: name
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: |
+          image="${IMAGE:-ghcr.io/$GITHUB_REPOSITORY}"
+          echo "image=${image,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          push: true
+          platforms: ${{ inputs.platforms }}
+          tags: |
+            ${{ steps.name.outputs.image }}:${{ github.sha }}
+            ${{ steps.name.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ inputs.app }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.app }}
+
+  deploy:
+    needs: build
+    if: inputs.deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-${{ inputs.app }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: ${{ inputs.compose-file }}
+          sparse-checkout-cone-mode: false
+
+      - name: Check deploy settings
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          COMPOSE_PATH: ${{ inputs.compose-file }}
+        run: |
+          missing=()
+          if [ -z "$TS_CLIENT_ID" ] || [ -z "$TS_AUDIENCE" ]; then
+            missing+=("TS_CLIENT_ID and TS_AUDIENCE in infra-home's deploy.yml")
+          fi
+          for name in DEPLOY_HOST DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
+            [ -n "${!name}" ] || missing+=("the $name secret")
+          done
+          [ -f "$COMPOSE_PATH" ] || missing+=("the compose file $COMPOSE_PATH")
+          if [ ${#missing[@]} -gt 0 ]; then
+            printf '::error::Missing %s\n' "${missing[@]}"
+            exit 1
+          fi
+
+      - name: Join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ env.TS_CLIENT_ID }}
+          audience: ${{ env.TS_AUDIENCE }}
+          tags: tag:ci
+          hostname: ci-${{ inputs.app }}-${{ github.run_id }}
+          ping: ${{ secrets.DEPLOY_HOST }}
+
+      - name: Configure SSH with the pinned host key
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<SSH_CONFIG
+          Host target
+            HostName $DEPLOY_HOST
+            User deploy
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile ~/.ssh/known_hosts
+            ServerAliveInterval 15
+          SSH_CONFIG
+
+      - name: Upload the compose file and .env
+        env:
+          COMPOSE_PATH: ${{ inputs.compose-file }}
+          CONFIG: ${{ inputs.config }}
+          ENV_FILE: ${{ secrets.ENV_FILE }}
+        run: |
+          ssh target upload-compose < "$COMPOSE_PATH"
+          if [ -n "$CONFIG$ENV_FILE" ]; then
+            printf '%s\n%s\n' "$CONFIG" "$ENV_FILE" | ssh target upload-env
+          fi
+
+      - name: Deploy
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | ssh target "deploy $GITHUB_SHA $GITHUB_ACTOR $APP_URL"

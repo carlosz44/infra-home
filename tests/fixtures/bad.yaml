@@ -1,0 +1,42 @@
+name: other
+
+services:
+  api:
+    image: ghcr.io/example/demo:latest
+    build: .
+    ports: ["3001:3000", "8080:8080"]
+    privileged: true
+    cap_add: [NET_ADMIN]
+    pid: host
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /srv/demo-evil:/data
+      - shared:/shared
+    networks: [outside]
+  worker:
+    image: ghcr.io/example/demo:latest
+    network_mode: host
+    mem_limit: 128m
+    logging:
+      driver: local
+    volumes:
+      - hostdir:/host
+    secrets: [shadow]
+
+volumes:
+  shared:
+    external: true
+  hostdir:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /etc
+
+networks:
+  outside:
+    external: true
+
+secrets:
+  shadow:
+    file: /etc/shadow

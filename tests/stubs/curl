@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+case " $* " in
+  *"http://127.0.0.1:"*) exit "${FAKE_HEALTH_EXIT:-0}" ;;
+  *) exit "${FAKE_PROXY_EXIT:-0}" ;;
+esac

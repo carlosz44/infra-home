@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_LOG"
+case " $* " in
+  *" config --services "*)
+    "$REAL_DOCKER" "$@" || exit
+    # Past the pipe buffer, so a reader that stops early makes this writer fail.
+    printf 'zz-pad-%d\n' {1..20000}
+    exit 0
+    ;;
+  *" config "*) exec "$REAL_DOCKER" "$@" ;;
+  *" run --rm backup "*) exit "${FAKE_BACKUP_EXIT:-0}" ;;
+  *" run --rm migrate "*) exit "${FAKE_MIGRATE_EXIT:-0}" ;;
+  *" up "*) exit "${FAKE_UP_EXIT:-0}" ;;
+esac
+exit 0

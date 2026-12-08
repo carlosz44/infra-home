@@ -1,0 +1,18 @@
+{
+  "tagOwners": {
+    "tag:ci": ["autogroup:admin"],
+    "tag:deploy": ["autogroup:admin"]
+  },
+  "grants": [
+    {
+      "src": ["autogroup:member"],
+      "dst": ["*"],
+      "ip": ["*"]
+    },
+    {
+      "src": ["tag:ci"],
+      "dst": ["tag:deploy"],
+      "ip": ["tcp:22"]
+    }
+  ]
+}

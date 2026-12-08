@@ -1,0 +1,46 @@
+name: demo
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-app: &app
+  image: ghcr.io/example/demo:${IMAGE_TAG:-latest}
+  environment:
+    NODE_ENV: production
+  logging: *logging
+
+services:
+  api:
+    <<: *app
+    ports: ["3001:3000"]
+    mem_limit: 256m
+    volumes:
+      - ./uploads:/app/uploads
+  worker:
+    <<: *app
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+  migrate:
+    <<: *app
+    profiles: [deploy]
+    mem_limit: 256m
+  backup:
+    <<: *app
+    profiles: [deploy]
+    mem_limit: 256m
+  db:
+    image: postgres:16-alpine
+    mem_limit: 256m
+    logging: *logging
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - type: tmpfs
+        target: /tmp
+
+volumes:
+  db_data:

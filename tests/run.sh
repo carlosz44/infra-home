@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016,SC2034
+# Tests for the compose policy and home-deploy's helpers. Needs bash, jq and the docker compose CLI.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+fixtures=$root/tests/fixtures
+failures=0
+
+pass() { printf 'ok   %s\n' "$1"; }
+fail() { printf 'FAIL %s\n' "$1"; failures=$((failures + 1)); }
+check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
+
+policy() {
+  docker compose --project-directory "/srv/$1" -f "$2" --profile deploy config --format json |
+    jq -r --arg app "$1" --arg port "$3" --arg dir "/srv/$1" -f "$root/host/policy.jq"
+}
+
+good=$(policy demo "$fixtures/good.yaml" 3001)
+check "policy: a file that follows the conventions passes" '[[ -z $good ]]'
+
+wrong_port=$(policy demo "$fixtures/good.yaml" 3002)
+check "policy: a port other than the registry's fails" '[[ $wrong_port == *"port 3001 is not demo'"'"'s registry port (3002)"* ]]'
+
+no_port=$(policy demo "$fixtures/good.yaml" -)
+check "policy: an app without a registry port publishes nothing" '[[ $no_port == *"port 3001 is not"* ]]'
+
+bad=$(policy demo "$fixtures/bad.yaml" 3001)
+for expected in \
+  "project name must be demo, not other" \
+  "api: set mem_limit" \
+  "api: build is not allowed" \
+  "api: privileged is not allowed" \
+  "api: cap_add is not allowed" \
+  "api: pid host is not allowed" \
+  "api: bind mount /var/run/docker.sock is outside /srv/demo" \
+  "api: bind mount /srv/demo-evil is outside /srv/demo" \
+  "worker: network_mode host is not allowed" \
+  "worker: use the json-file logging driver" \
+  "only the web entry point publishes a port, found 2" \
+  "port 8080 is not demo's registry port (3001)" \
+  "volume shared: external volumes are not allowed" \
+  "volume hostdir: device /etc is outside /srv/demo" \
+  "network outside: external networks are not allowed" \
+  "shadow: file /etc/shadow is outside /srv/demo"; do
+  check "policy: rejects '$expected'" '[[ $bad == *"$expected"* ]]'
+done
+
+# shellcheck source=../host/home-deploy
+source "$root/host/home-deploy"
+set +e
+
+check "app names: lowercase with dashes" 'valid_app guitar-tracker && ! valid_app "../etc" && ! valid_app "a b" && ! valid_app ""'
+check "tags: a commit SHA passes, shell syntax fails" 'valid_tag 2917e59f0c1d && ! valid_tag "x;rm" && ! valid_tag "-v"'
+check "registry users: accounts and bots" 'valid_user carlosz44 && valid_user "dependabot[bot]" && ! valid_user "a b"'
+check "urls: https host only" 'valid_url https://shed.example.com && ! valid_url http://x.example.com && ! valid_url "https://x.example.com/path" && ! valid_url "https://x;y"'
+
+tmp=$(mktemp -d)
+
+REGISTRY=$root/apps/registry.conf
+check "registry: finds guitar-tracker on apps, port 3001" 'lookup guitar-tracker && [[ $GUEST == apps && $PORT == 3001 && $HEALTH == /api/health ]]'
+check "registry: unknown apps are rejected" '! lookup nope'
+check "registry: comment lines are not apps" '! lookup "#"'
+
+printf 'A=1\nIMAGE_TAG=old\nB=2\n' >"$tmp/env"
+set_tag "$tmp/env" new
+check "set_tag: replaces the tag and keeps the rest" '[[ $(cat "$tmp/env") == $'"'"'A=1\nB=2\nIMAGE_TAG=new'"'"' ]]'
+
+MAX_UPLOAD=10
+check "receive: refuses uploads over the limit" '! ( printf "%020d" 0 | receive "$tmp/big" 644 ) 2>/dev/null && [[ ! -e $tmp/big ]]'
+check "receive: refuses empty uploads" '! ( : | receive "$tmp/empty" 644 ) 2>/dev/null && [[ ! -e $tmp/empty ]]'
+check "receive: stores small uploads" '( printf "x=1" | receive "$tmp/small" 600 ) && [[ $(cat "$tmp/small") == x=1 ]]'
+
+flow=$(mktemp -d)
+trap 'rm -rf "$tmp" "$flow"' EXIT
+mkdir -p "$flow/srv/demo"
+printf 'demo apps 3001 /api/health\n' >"$flow/registry"
+printf 'SECRET=1\n' >"$flow/env.in"
+REAL_DOCKER=$(command -v docker)
+FAKE_LOG=$flow/docker.log
+export REAL_DOCKER FAKE_LOG
+
+# Runs the real home-deploy with docker, curl, hostname, flock and sleep stubbed.
+deploy_cmd() {
+  env PATH="$root/tests/stubs:$PATH" HOME_DEPLOY_SRV="$flow/srv" HOME_DEPLOY_REGISTRY="$flow/registry" \
+    HOME_DEPLOY_POLICY="$root/host/policy.jq" HOME_DEPLOY_HEALTH_TRIES=2 \
+    FAKE_HEALTH_EXIT="${FAKE_HEALTH_EXIT:-0}" FAKE_PROXY_EXIT="${FAKE_PROXY_EXIT:-0}" \
+    FAKE_BACKUP_EXIT="${FAKE_BACKUP_EXIT:-0}" FAKE_MIGRATE_EXIT="${FAKE_MIGRATE_EXIT:-0}" \
+    FAKE_HOSTNAME="${FAKE_HOSTNAME:-apps}" \
+    bash "$root/host/home-deploy" demo "$1" <"${2:-/dev/null}" >"$flow/out" 2>&1
+}
+tag_now() { sed -n 's/^IMAGE_TAG=//p' "$flow/srv/demo/.env" | tail -n 1; }
+line_of() { grep -n -m 1 -e "$1" "$FAKE_LOG" | cut -d: -f1; }
+last_history() { tail -n 1 "$flow/srv/demo/.deploy/history"; }
+
+deploy_cmd upload-compose "$fixtures/good.yaml"
+deploy_cmd upload-env "$flow/env.in"
+: >"$FAKE_LOG"
+deploy_cmd "deploy tag1 carlos"; status=$?
+check "flow: the first deploy succeeds" '((status == 0))'
+check "flow: the first deploy migrates and skips the backup" 'grep -q "run --rm migrate" "$FAKE_LOG" && ! grep -q "run --rm backup" "$FAKE_LOG"'
+check "flow: .env keeps the uploaded lines and gets IMAGE_TAG" '[[ $(tag_now) == tag1 ]] && grep -qx SECRET=1 "$flow/srv/demo/.env"'
+check "flow: the staging folder is removed" '[[ ! -e $flow/srv/demo/.deploy/next ]]'
+
+deploy_cmd upload-compose "$fixtures/good.yaml"
+: >"$FAKE_LOG"
+deploy_cmd "deploy tag2 carlos"; status=$?
+check "flow: a later deploy pulls, backs up, migrates, then starts" '((status == 0)) && (($(line_of " pull ") < $(line_of "run --rm backup") && $(line_of "run --rm backup") < $(line_of "run --rm migrate") && $(line_of "run --rm migrate") < $(line_of " up -d")))'
+check "flow: the previous version is kept" '[[ $(tag_now) == tag2 ]] && grep -qx IMAGE_TAG=tag1 "$flow/srv/demo/.deploy/prev/.env"'
+
+FAKE_HEALTH_EXIT=22 deploy_cmd "deploy tag3 carlos"; status=$?
+check "flow: a failed health check fails the deploy and puts the previous version back" '((status != 0)) && [[ $(tag_now) == tag2 ]]'
+check "flow: the rollback says the migration already ran" 'grep -q "migration already ran" "$flow/out" && [[ $(last_history) == *"tag3 rolled back"* ]]'
+
+: >"$FAKE_LOG"
+FAKE_BACKUP_EXIT=1 deploy_cmd "deploy tag4 carlos"; status=$?
+check "flow: a failed backup stops before migrating or starting" '((status != 0)) && [[ $(tag_now) == tag2 ]] && ! grep -q "run --rm migrate" "$FAKE_LOG" && ! grep -q " up -d" "$FAKE_LOG"'
+
+: >"$FAKE_LOG"
+FAKE_MIGRATE_EXIT=1 deploy_cmd "deploy tag4 carlos"; status=$?
+check "flow: a failed migration keeps the running version" '((status != 0)) && [[ $(tag_now) == tag2 ]] && ! grep -q " up -d" "$FAKE_LOG"'
+
+deploy_cmd upload-compose "$fixtures/bad.yaml"
+: >"$FAKE_LOG"
+deploy_cmd "deploy tag5 carlos"; status=$?
+check "flow: a compose file that breaks the conventions is refused before pulling" '((status != 0)) && grep -q "breaks the conventions" "$flow/out" && ! grep -q " pull " "$FAKE_LOG" && [[ $(tag_now) == tag2 ]]'
+
+FAKE_PROXY_EXIT=22 deploy_cmd "deploy tag6 carlos https://demo.example.com"; status=$?
+check "flow: a proxy failure fails the run but keeps the healthy version" '((status != 0)) && grep -q "not through the proxy" "$flow/out" && [[ $(tag_now) == tag6 ]]'
+
+deploy_cmd rollback; status=$?
+check "flow: rollback swaps back to the previous version" '((status == 0)) && [[ $(tag_now) == tag2 ]] && grep -qx IMAGE_TAG=tag6 "$flow/srv/demo/.deploy/prev/.env"'
+
+FAKE_HOSTNAME=hestia deploy_cmd status; status=$?
+check "flow: an app is refused on another guest" '((status != 0)) && grep -q "runs on apps, not on hestia" "$flow/out"'
+
+deploy_cmd "deploy x;rm carlos"; status=$?
+check "flow: a bad tag is refused" '((status != 0)) && grep -q "bad image tag" "$flow/out"'
+
+deploy_cmd "shell"; status=$?
+check "flow: unknown requests are refused" '((status != 0)) && grep -q "unknown request" "$flow/out"'
+
+if ((failures)); then
+  printf '%d failed\n' "$failures"
+  exit 1
+fi
+echo "all passed"

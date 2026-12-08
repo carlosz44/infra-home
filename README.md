@@ -1,0 +1,69 @@
+# infra-home
+
+Infrastructure and the deploy pipeline for a Proxmox home server. Apps build their image in GitHub Actions, push it to GHCR, and a GitHub-hosted runner joins the tailnet to tell the target guest to pull and start it.
+
+```
+app repo ──calls──► .github/workflows/deploy.yml (this repo)
+                     build job: docker build ─► ghcr.io/<owner>/<app>:<sha>
+                     deploy job: join tailnet as tag:ci (OIDC, no stored secret)
+                                 ssh deploy@<guest> ─► forced command: home-deploy <app> "<request>"
+                                                        check compose ─► pull ─► backup ─► migrate ─► up ─► health
+browser ──► edge (Caddy, *.home.<domain>) ──► <guest>:<port> (Proxmox firewall: edge only)
+```
+
+## Layout
+
+- `.github/workflows/deploy.yml`: the reusable build and deploy workflow every app calls
+- `.github/workflows/check.yml`: shellcheck, actionlint and `tests/run.sh`
+- `apps/`: the registry of apps, guests and ports, and the conventions every app follows
+- `host/`: what an app guest runs: `home-deploy`, its compose policy, and the install scripts
+- `proxmox/`: the Debian 13 cloud-init template, a script that creates a guest from it, and the apps guest's firewall
+- `edge/`: Caddy with the Cloudflare DNS module for `/opt/caddy` on edge, every address and name in `.env`
+- `tailscale/policy.hujson`: the tags and grants the pipeline needs
+
+## Calling the workflow
+
+```yaml
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: test
+    uses: carlosz44/infra-home/.github/workflows/deploy.yml@main
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    with:
+      app: my-app                       # its row in apps/registry.conf
+      compose-file: deploy/compose.yaml
+      deploy: ${{ vars.DEPLOY_ENABLED == 'true' }}
+      config: |
+        NODE_ENV=production
+    secrets:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}                 # the guest's MagicDNS name
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}           # the app's deploy key
+      DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}   # the guest's host key
+      APP_URL: ${{ secrets.APP_URL }}                         # https://<app-host>.home.<domain>, checked through edge
+      ENV_FILE: ${{ secrets.ENV_FILE }}                       # the app's secret .env lines
+```
+
+Inputs: `app` (required), `compose-file`, `context`, `dockerfile`, `image` (default `ghcr.io/<calling repo>`), `platforms`, `config` (non-secret `.env` lines) and `deploy`. Secrets are passed by name. The image is tagged with the commit SHA and `latest`, and the compose file should use `${IMAGE_TAG}`.
+
+The deploy job runs only on the caller's `main`: the Tailscale trust credential accepts GitHub tokens whose subject is `repo:carlosz44/*:ref:refs/heads/main` and whose `job_workflow_ref` is this workflow on `main`. Its client ID and audience are not secrets and live in `TS_CLIENT_ID` and `TS_AUDIENCE` at the top of the workflow.
+
+## On a guest
+
+```sh
+git clone https://github.com/carlosz44/infra-home /opt/infra-home
+/opt/infra-home/host/install-docker.sh
+/opt/infra-home/host/install-deploy.sh
+/opt/infra-home/host/add-deploy-key.sh <app> <public-key-file>
+```
+
+`home-deploy` runs as root through `sudo`, and only through the deploy user's forced command, one key per app. It keeps the previous compose file and `.env` in `/srv/<app>/.deploy/prev`, rolls back when the new version fails its health check, and `sudo home-deploy <app> rollback` swaps back by hand. `sudo home-deploy <app> status` shows the running tag and the last deploys.
+
+## Tests
+
+`tests/run.sh` needs bash, jq and the docker compose CLI (no daemon).

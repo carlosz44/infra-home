@@ -1,0 +1,28 @@
+services:
+  caddy:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN}
+      HOME_DOMAIN: ${HOME_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+      ATLAS_HOST: ${ATLAS_HOST}
+      JELLYFIN_HOST: ${JELLYFIN_HOST}
+      APPS_HOST: ${APPS_HOST}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:
