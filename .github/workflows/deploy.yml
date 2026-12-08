@@ -180,4 +180,6 @@ jobs:
         env:
           APP_URL: ${{ secrets.APP_URL }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: printf '%s' "$GHCR_TOKEN" | ssh target "deploy $GITHUB_SHA $GITHUB_ACTOR $APP_URL"
+        run: |
+          # shellcheck disable=SC2029
+          printf '%s' "$GHCR_TOKEN" | ssh target "deploy $GITHUB_SHA $GITHUB_ACTOR $APP_URL"
