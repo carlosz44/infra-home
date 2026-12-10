@@ -2,6 +2,7 @@
 # Builds the Debian 13 cloud-init template. Run as root on the Proxmox host.
 # Needs: STORAGE (VM disk storage), ADMIN_USER, SSH_KEYS (file of public keys), LAN_GATEWAY.
 # Pins netplan or networkd and the resolved stub: cloud-init's ifupdown output puts DNS on lo, where it never applies.
+# Host keys survive cloud-init edits, which Proxmox treats as a new instance, because deploys pin them.
 set -euo pipefail
 
 : "${STORAGE:?set STORAGE}" "${ADMIN_USER:?set ADMIN_USER}" "${SSH_KEYS:?set SSH_KEYS}" "${LAN_GATEWAY:?set LAN_GATEWAY}"
@@ -28,7 +29,9 @@ cp "$IMAGE" debian-13-home.qcow2
 virt-customize -a debian-13-home.qcow2 \
   --install qemu-guest-agent,systemd-resolved \
   --upload "$here/99-home-network.cfg:/etc/cloud/cloud.cfg.d/99-home-network.cfg" \
+  --upload "$here/99-home-ssh.cfg:/etc/cloud/cloud.cfg.d/99-home-ssh.cfg" \
   --link /run/systemd/resolve/stub-resolv.conf:/etc/resolv.conf \
+  --delete '/etc/ssh/ssh_host_*' \
   --truncate /etc/machine-id
 
 qm create "$TEMPLATE_ID" --name debian-13-template --ostype l26 --cpu host --cores 2 --memory 2048 \
