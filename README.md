@@ -42,6 +42,8 @@ jobs:
       config: |
         NODE_ENV=production
     secrets:
+      TS_CLIENT_ID: ${{ secrets.TS_CLIENT_ID }}               # the Tailscale trust credential's client ID
+      TS_AUDIENCE: ${{ secrets.TS_AUDIENCE }}                 # and its audience
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}                 # the guest's MagicDNS name
       DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}           # the app's deploy key
       DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}   # the guest's host key
@@ -51,7 +53,7 @@ jobs:
 
 Inputs: `app` (required), `compose-file`, `context`, `dockerfile`, `image` (default `ghcr.io/<calling repo>`), `platforms`, `config` (non-secret `.env` lines) and `deploy`. Secrets are passed by name. The image is tagged with the commit SHA and `latest`, and the compose file should use `${IMAGE_TAG}`.
 
-The deploy job runs only on the caller's `main`: the Tailscale trust credential accepts GitHub tokens whose subject is `repo:carlosz44/*:ref:refs/heads/main` and whose `job_workflow_ref` is this workflow on `main`. Its client ID and audience are not secrets and live in `TS_CLIENT_ID` and `TS_AUDIENCE` at the top of the workflow.
+The deploy job runs only on the caller's `main`: the Tailscale trust credential accepts GitHub tokens whose subject is `repo:carlosz44/*:ref:refs/heads/main` and whose `job_workflow_ref` is this workflow on `main`. Each caller passes the credential's client ID and audience as the `TS_CLIENT_ID` and `TS_AUDIENCE` secrets. Tailscale doesn't treat them as secret, but kept out of this public workflow, a stranger who calls it has no credential to try, and public logs mask them.
 
 ## On a guest
 

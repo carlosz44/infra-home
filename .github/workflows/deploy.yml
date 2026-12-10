@@ -35,6 +35,10 @@ on:
         type: boolean
         default: true
     secrets:
+      TS_CLIENT_ID:
+        required: false
+      TS_AUDIENCE:
+        required: false
       DEPLOY_HOST:
         required: false
       DEPLOY_SSH_KEY:
@@ -49,10 +53,6 @@ on:
       image:
         description: The image name, tagged with the commit SHA and latest
         value: ${{ jobs.build.outputs.image }}
-
-env:
-  TS_CLIENT_ID: ""
-  TS_AUDIENCE: ""
 
 jobs:
   build:
@@ -117,16 +117,15 @@ jobs:
 
       - name: Check deploy settings
         env:
+          TS_CLIENT_ID: ${{ secrets.TS_CLIENT_ID }}
+          TS_AUDIENCE: ${{ secrets.TS_AUDIENCE }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           COMPOSE_PATH: ${{ inputs.compose-file }}
         run: |
           missing=()
-          if [ -z "$TS_CLIENT_ID" ] || [ -z "$TS_AUDIENCE" ]; then
-            missing+=("TS_CLIENT_ID and TS_AUDIENCE in infra-home's deploy.yml")
-          fi
-          for name in DEPLOY_HOST DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
+          for name in TS_CLIENT_ID TS_AUDIENCE DEPLOY_HOST DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
             [ -n "${!name}" ] || missing+=("the $name secret")
           done
           [ -f "$COMPOSE_PATH" ] || missing+=("the compose file $COMPOSE_PATH")
@@ -138,8 +137,8 @@ jobs:
       - name: Join the tailnet
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
-          oauth-client-id: ${{ env.TS_CLIENT_ID }}
-          audience: ${{ env.TS_AUDIENCE }}
+          oauth-client-id: ${{ secrets.TS_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:ci
           hostname: ci-${{ inputs.app }}-${{ github.run_id }}
           ping: ${{ secrets.DEPLOY_HOST }}
