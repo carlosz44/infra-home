@@ -227,6 +227,8 @@ data_disk hestia; status=$?
 check "data-disk: a second run keeps one fstab line and one drop-in" '((status == 0)) && cmp -s "$disk/fstab" "$tmp/fstab.before" && [[ $(wc -l <"$disk/fstab") -eq 1 && $(ls "$disk/dropins") == hestia-data-disk.conf ]]'
 check "data-disk: a second run formats, mounts, locks and reloads nothing" '! grep -qE "^(mkfs.ext4|chattr|mount|systemctl) " "$tmp/disk.log" && grep -q "kept" "$tmp/disk.out"'
 
+check "firewall: hestia's guest opens only 8080, to edge, and otherwise matches the apps guest" '[[ -f $root/proxmox/hestia.fw ]] && grep -qx "IN ACCEPT -source edge -p tcp -dport 8080 -log nolog" "$root/proxmox/hestia.fw" && [[ $(sed "s/-dport 8080 /-dport 3001:3010 /" "$root/proxmox/hestia.fw") == "$(cat "$root/proxmox/apps.fw")" ]]'
+
 if ((failures)); then
   printf '%d failed\n' "$failures"
   exit 1
