@@ -18,7 +18,7 @@ browser ──► edge (Caddy, *.home.<domain>) ──► <guest>:<port> (Proxmo
 - `apps/`: the registry of apps, guests and ports, and the conventions every app follows
 - `host/`: what an app guest runs: `home-deploy`, its compose policy, and the install scripts
 - `proxmox/`: the Debian 13 cloud-init template, a script that creates a guest from it, and the apps guest's firewall
-- `edge/`: Caddy with the Cloudflare DNS module for `/opt/caddy` on edge, every address and name in `.env`
+- `edge/`: edge's Caddy, built with the Cloudflare DNS module and run from a clone on edge, every address and name in `edge/.env`
 - `tailscale/policy.hujson`: the tags and grants the pipeline needs
 
 ## Calling the workflow
@@ -65,6 +65,18 @@ git clone https://github.com/carlosz44/infra-home /opt/infra-home
 ```
 
 `home-deploy` runs as root through `sudo`, and only through the deploy user's forced command, one key per app. It keeps the previous compose file and `.env` in `/srv/<app>/.deploy/prev`, rolls back when the new version fails its health check, and `sudo home-deploy <app> rollback` swaps back by hand. Once the new version is healthy on the guest, it removes the app's other builds, keeping the running and previous ones, then dangling images. A removal that fails is named in the output and doesn't fail the deploy. Other apps' images and third-party images stay. `sudo home-deploy <app> status` shows the running tag and the last deploys.
+
+## On edge
+
+Edge runs `edge/` from a read-only clone at `/opt/infra-home`. Real values live only in `edge/.env` there, which git ignores. Copy it from `edge/.env.example`, fill it in and `chmod 600` it. No key and no runner live on edge, so a merged change reaches it by hand, as root in `/opt/infra-home/edge`:
+
+```sh
+git -C /opt/infra-home pull
+docker compose up -d --build
+docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+```
+
+`up` rebuilds and restarts only what changed. The reload makes Caddy read a changed Caddyfile without a restart, and keeps the running config if the new one doesn't load. Compose mounts the whole `edge/caddy/` folder, because a single bind-mounted file keeps showing the old file after `git pull` replaces it.
 
 ## Tests
 
