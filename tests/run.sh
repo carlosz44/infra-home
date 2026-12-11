@@ -52,6 +52,7 @@ set +e
 
 check "app names: lowercase with dashes" 'valid_app guitar-tracker && ! valid_app "../etc" && ! valid_app "a b" && ! valid_app ""'
 check "tags: a commit SHA passes, shell syntax fails" 'valid_tag 2917e59f0c1d && ! valid_tag "x;rm" && ! valid_tag "-v"'
+check "tags: a build tag passes" 'valid_tag 2917e59f0c1d4b8a96e3f5d7c0b1a2e4f6d8c9b0-41-2'
 check "registry users: accounts and bots" 'valid_user carlosz44 && valid_user "dependabot[bot]" && ! valid_user "a b"'
 check "urls: https host only" 'valid_url https://shed.example.com && ! valid_url http://x.example.com && ! valid_url "https://x.example.com/path" && ! valid_url "https://x;y"'
 
@@ -59,6 +60,7 @@ tmp=$(mktemp -d)
 
 REGISTRY=$root/apps/registry.conf
 check "registry: finds guitar-tracker on apps, port 3001" 'lookup guitar-tracker && [[ $GUEST == apps && $PORT == 3001 && $HEALTH == /api/health ]]'
+check "registry: finds hestia on hestia, port 8080" 'lookup hestia && [[ $GUEST == hestia && $PORT == 8080 && $HEALTH == /api/health ]]'
 check "registry: unknown apps are rejected" '! lookup nope'
 check "registry: comment lines are not apps" '! lookup "#"'
 

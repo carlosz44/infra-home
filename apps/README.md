@@ -4,6 +4,8 @@
 
 Ports on the apps guest: 3001 to 3005 for apps, 3006 to 3010 spare. The Proxmox firewall lets only edge reach 3001 to 3010.
 
+Hestia runs alone on the `hestia` guest, on port 8080, which the Proxmox firewall opens to edge only.
+
 ## Conventions
 
 `home-deploy` checks these against `docker compose config` before every deploy, and refuses the deploy when one breaks.
