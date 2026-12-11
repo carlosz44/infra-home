@@ -25,6 +25,7 @@ services:
       CLOUDFLARED_ADDRESS: *cloudflared-address
       FAMILIA_NAME: ${FAMILIA_NAME}
       HESTIA_HOST: ${HESTIA_HOST}
+      AUTH_NAME: ${AUTH_NAME}
     volumes:
       - ./caddy:/etc/caddy:ro
       - caddy_data:/data
@@ -47,6 +48,20 @@ services:
     mem_limit: 128m
     logging: *logging
 
+  pocket-id:
+    image: ghcr.io/pocket-id/pocket-id:v3.0.0
+    restart: unless-stopped
+    environment:
+      APP_URL: https://${AUTH_NAME}
+      TRUST_PROXY: *caddy-address
+      ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY}
+      ANALYTICS_DISABLED: "true"
+    volumes:
+      - pocket_id_data:/app/data
+      - pocket_id_cache:/app/cache
+    mem_limit: 256m
+    logging: *logging
+
 networks:
   default:
     ipam:
@@ -57,3 +72,5 @@ networks:
 volumes:
   caddy_data:
   caddy_config:
+  pocket_id_data:
+  pocket_id_cache:

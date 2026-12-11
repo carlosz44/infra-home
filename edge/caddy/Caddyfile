@@ -82,3 +82,24 @@
 	import tunnel
 	import proxy {$HESTIA_HOST}:8080
 }
+
+{$AUTH_NAME}:443 {
+	import {$EDGE_TLS:tls_dns}
+	import security_headers
+	import lan
+	import proxy pocket-id:1411
+}
+
+{$AUTH_NAME}:8443 {
+	import {$EDGE_TLS:tls_dns}
+	import security_headers
+	import tunnel
+
+	handle /api/admin/* {
+		respond 404
+	}
+
+	handle {
+		import proxy pocket-id:1411
+	}
+}

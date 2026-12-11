@@ -10,6 +10,7 @@ env_file=$root/tests/edge/env
 value() { sed -n "s/^$1=//p" "$env_file"; }
 home=$(value HOME_DOMAIN)
 familia=$(value FAMILIA_NAME)
+auth=$(value AUTH_NAME)
 failures=0
 
 pass() { printf 'ok   %s\n' "$1"; }
@@ -46,6 +47,14 @@ check "compose: only Caddy publishes ports, 80 and 443" '[[ $published == "caddy
 check "compose: cloudflared's image names an exact version" '[[ $(rendered .services.cloudflared.image) =~ ^cloudflare/cloudflared:[0-9]+\.[0-9]+\.[0-9]+$ ]]'
 check "compose: cloudflared runs the tunnel from its token" '[[ $(rendered ".services.cloudflared.command | join(\" \")") == "tunnel --no-autoupdate run" && $(rendered .services.cloudflared.environment.TUNNEL_TOKEN) == "$(value TUNNEL_TOKEN)" ]]'
 check "compose: Caddy trusts cloudflared's own address" '[[ $(rendered .services.caddy.environment.CLOUDFLARED_ADDRESS) == "$(rendered .services.cloudflared.networks.default.ipv4_address)" ]]'
+
+pocket() { rendered ".services[\"pocket-id\"].$1"; }
+check "compose: Pocket ID's image names an exact v3 release" '[[ $(pocket image) =~ ^ghcr\.io/pocket-id/pocket-id:v3\.[0-9]+\.[0-9]+$ ]]'
+check "compose: Pocket ID's address is https on AUTH_NAME, with analytics off" '[[ $(pocket environment.APP_URL) == "https://$auth" && $(pocket environment.ANALYTICS_DISABLED) == true ]]'
+check "compose: Pocket ID takes its encryption key from .env" '[[ $(pocket environment.ENCRYPTION_KEY) == "$(value POCKET_ID_ENCRYPTION_KEY)" ]]'
+check "compose: Pocket ID trusts only Caddy's address as a proxy" '[[ $(pocket environment.TRUST_PROXY) == "$(rendered .services.caddy.networks.default.ipv4_address)" ]]'
+check "compose: Pocket ID keeps its rate limits and trusts no platform header" '[[ $(pocket "environment | type == \"object\" and (has(\"TRUSTED_PLATFORM\") or has(\"DISABLE_RATE_LIMITING\") | not)") == true ]]'
+check "compose: Pocket ID's data and cache are named volumes" '[[ $(pocket "volumes | map(select(.type == \"volume\") | .target) | sort | join(\" \")") == "/app/cache /app/data" ]]'
 
 # Caddy reads the environment compose gives it in production, with the test values.
 caddy_run() {
@@ -94,7 +103,7 @@ if ! compose up --detach --no-build --quiet-pull >"$tmp/up.log" 2>&1; then
   exit 1
 fi
 
-for url in "https://shed.$home/" "https://$familia/" "https://$familia:8443/"; do
+for url in "https://shed.$home/" "https://$familia/" "https://$familia:8443/" "https://$auth/" "https://$auth:8443/"; do
   for _ in $(seq 30); do
     from lan --fail --output /dev/null "$url" && break
     sleep 1
@@ -127,6 +136,27 @@ done
 
 redirect=$(from lan --output /dev/null --write-out '%{http_code} %{redirect_url}' "http://$familia/") || true
 check "familia: plain HTTP redirects to https on 443" '[[ $redirect == "308 https://$familia/" ]]'
+
+status() { from "$@" --output /dev/null --write-out '%{http_code}' || true; }
+visitor=(-H "Cf-Connecting-Ip: 203.0.113.7")
+
+from lan -i "https://$auth/login" >"$tmp/auth-lan" || true
+from cloudflared -i "${visitor[@]}" "https://$auth:8443/login" >"$tmp/auth-tunnel" || true
+page=$(from cloudflared --location "${visitor[@]}" --output /dev/null --write-out '%{http_code} %{content_type}' "https://$auth:8443/login") || true
+check "auth :8443: the sign-in page loads" '[[ $page == "200 text/html"* ]]'
+for listener in lan tunnel; do
+  check "auth via $listener: edge sets the four security headers, with one X-Frame-Options" '[[ $(header "$tmp/auth-$listener" Strict-Transport-Security) == "max-age=31536000" && $(header "$tmp/auth-$listener" X-Content-Type-Options) == nosniff && $(header "$tmp/auth-$listener" X-Frame-Options) == DENY && $(header "$tmp/auth-$listener" Referrer-Policy) == strict-origin-when-cross-origin ]]'
+done
+
+check "auth :443: the admin API reaches Pocket ID, which asks for a session" '[[ $(status lan "https://$auth/api/admin/users") == 401 ]]'
+check "auth :8443: edge answers 404 for the admin API" '[[ $(status cloudflared "${visitor[@]}" "https://$auth:8443/api/admin/users") == 404 ]]'
+check "auth :8443: an encoded admin path gets the same 404" '[[ $(status cloudflared "${visitor[@]}" "https://$auth:8443/api/%61dmin/users") == 404 ]]'
+
+from cloudflared -X POST "${visitor[@]}" --output /dev/null --write-out '%{stderr}%{http_code}\n' \
+  "https://$auth:8443/api/webauthn/login/finish?try=[1-15]" 2>"$tmp/limited" >/dev/null || true
+check "auth :8443: one visitor's passkey sign-ins hit Pocket ID's limit" 'grep -qx 429 "$tmp/limited"'
+other=$(status cloudflared -X POST -H "Cf-Connecting-Ip: 203.0.113.8" "https://$auth:8443/api/webauthn/login/finish")
+check "auth :8443: another visitor isn't limited" '[[ $other =~ ^[1-5][0-9][0-9]$ && $other != 429 ]]'
 
 if ((failures)); then
   printf '%d failed\n' "$failures"

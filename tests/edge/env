@@ -7,3 +7,5 @@ APPS_HOST=upstream
 TUNNEL_TOKEN=edge-test-tunnel-token
 FAMILIA_NAME=familia.example.test
 HESTIA_HOST=upstream
+AUTH_NAME=auth.example.test
+POCKET_ID_ENCRYPTION_KEY=edge-test-encryption-key-0000000000
