@@ -1,3 +1,13 @@
+x-addresses:
+  caddy: &caddy-address 10.231.0.10
+  cloudflared: &cloudflared-address 10.231.0.20
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   caddy:
     build: .
@@ -16,12 +26,30 @@ services:
       - ./caddy:/etc/caddy:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      default:
+        ipv4_address: *caddy-address
     mem_limit: 256m
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *logging
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    networks:
+      default:
+        ipv4_address: *cloudflared-address
+    mem_limit: 128m
+    logging: *logging
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.231.0.0/24
+          ip_range: 10.231.0.128/25
 
 volumes:
   caddy_data:

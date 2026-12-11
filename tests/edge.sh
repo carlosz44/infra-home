@@ -55,6 +55,13 @@ cp "$edge/caddy/Caddyfile" "$tmp/broken/Caddyfile"
 printf '\nbroken.example.test {\n\tno_such_directive\n}\n' >>"$tmp/broken/Caddyfile"
 check "caddyfile: an unknown directive fails validation" '! validate "$tmp/broken" && grep -q no_such_directive "$tmp/validate.log"'
 
+docker compose -f "$edge/compose.yaml" --env-file "$root/tests/edge/env" config --format json >"$tmp/rendered.json"
+rendered() { jq -r "$1" "$tmp/rendered.json"; }
+published=$(rendered '[.services | to_entries[] | .key as $service | .value.ports[]? | "\($service) \(.published)->\(.target)/\(.protocol)"] | sort | join(", ")')
+check "compose: only Caddy publishes ports, 80 and 443" '[[ $published == "caddy 443->443/tcp, caddy 80->80/tcp" ]]'
+check "compose: cloudflared's image names an exact version" '[[ $(rendered .services.cloudflared.image) =~ ^cloudflare/cloudflared:[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+check "compose: cloudflared runs the tunnel from its token" '[[ $(rendered ".services.cloudflared.command | join(\" \")") == "tunnel --no-autoupdate run" && $(rendered .services.cloudflared.environment.TUNNEL_TOKEN) == "$(sed -n "s/^TUNNEL_TOKEN=//p" "$root/tests/edge/env")" ]]'
+
 # Each request reaches Caddy by its service name, on the URL's own port.
 lan_curl() { compose exec -T lan curl -sk --max-time 5 --connect-to ::caddy: "$@"; }
 
@@ -73,6 +80,9 @@ for _ in $(seq 30); do
   lan_curl --fail --output /dev/null "https://shed.$home/" && break
   sleep 1
 done
+
+tunnel_address=$(compose exec -T cloudflared hostname -i | tr -d '\r') || true
+check "stack: the tunnel's stand-in runs at cloudflared's address" '[[ -n $tunnel_address && $tunnel_address == "$(rendered .services.cloudflared.networks.default.ipv4_address)" ]]'
 
 lan_curl -i "https://shed.$home/" >"$tmp/shed" || true
 check "shed: answers through :443 from its upstream" 'grep -q "^x-via-tunnel:" "$tmp/shed"'
