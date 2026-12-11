@@ -51,8 +51,11 @@ on:
         required: false
     outputs:
       image:
-        description: The image name, tagged with the commit SHA and latest
+        description: The image name without a tag, pushed with the build tag and latest
         value: ${{ jobs.build.outputs.image }}
+      tag:
+        description: The build tag, <sha>-<run_number>-<run_attempt>
+        value: ${{ jobs.build.outputs.tag }}
 
 jobs:
   build:
@@ -63,16 +66,18 @@ jobs:
       packages: write
     outputs:
       image: ${{ steps.name.outputs.image }}
+      tag: ${{ steps.name.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Image name
+      - name: Image name and build tag
         id: name
         env:
           IMAGE: ${{ inputs.image }}
         run: |
           image="${IMAGE:-ghcr.io/$GITHUB_REPOSITORY}"
           echo "image=${image,,}" >> "$GITHUB_OUTPUT"
+          echo "tag=$GITHUB_SHA-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -89,7 +94,7 @@ jobs:
           push: true
           platforms: ${{ inputs.platforms }}
           tags: |
-            ${{ steps.name.outputs.image }}:${{ github.sha }}
+            ${{ steps.name.outputs.image }}:${{ steps.name.outputs.tag }}
             ${{ steps.name.outputs.image }}:latest
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -178,7 +183,8 @@ jobs:
       - name: Deploy
         env:
           APP_URL: ${{ secrets.APP_URL }}
+          BUILD_TAG: ${{ needs.build.outputs.tag }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # shellcheck disable=SC2029
-          printf '%s' "$GHCR_TOKEN" | ssh target "deploy $GITHUB_SHA $GITHUB_ACTOR $APP_URL"
+          printf '%s' "$GHCR_TOKEN" | ssh target "deploy $BUILD_TAG $GITHUB_ACTOR $APP_URL"

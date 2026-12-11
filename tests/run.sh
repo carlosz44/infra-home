@@ -52,6 +52,7 @@ set +e
 
 check "app names: lowercase with dashes" 'valid_app guitar-tracker && ! valid_app "../etc" && ! valid_app "a b" && ! valid_app ""'
 check "tags: a commit SHA passes, shell syntax fails" 'valid_tag 2917e59f0c1d && ! valid_tag "x;rm" && ! valid_tag "-v"'
+check "tags: a build tag passes" 'valid_tag 2917e59f0c1d4b8a96e3f5d7c0b1a2e4f6d8c9b0-41-2'
 check "registry users: accounts and bots" 'valid_user carlosz44 && valid_user "dependabot[bot]" && ! valid_user "a b"'
 check "urls: https host only" 'valid_url https://shed.example.com && ! valid_url http://x.example.com && ! valid_url "https://x.example.com/path" && ! valid_url "https://x;y"'
 
@@ -59,6 +60,7 @@ tmp=$(mktemp -d)
 
 REGISTRY=$root/apps/registry.conf
 check "registry: finds guitar-tracker on apps, port 3001" 'lookup guitar-tracker && [[ $GUEST == apps && $PORT == 3001 && $HEALTH == /api/health ]]'
+check "registry: finds hestia on hestia, port 8080" 'lookup hestia && [[ $GUEST == hestia && $PORT == 8080 && $HEALTH == /api/health ]]'
 check "registry: unknown apps are rejected" '! lookup nope'
 check "registry: comment lines are not apps" '! lookup "#"'
 
@@ -86,7 +88,7 @@ deploy_cmd() {
     HOME_DEPLOY_POLICY="$root/host/policy.jq" HOME_DEPLOY_HEALTH_TRIES=2 \
     FAKE_HEALTH_EXIT="${FAKE_HEALTH_EXIT:-0}" FAKE_PROXY_EXIT="${FAKE_PROXY_EXIT:-0}" \
     FAKE_BACKUP_EXIT="${FAKE_BACKUP_EXIT:-0}" FAKE_MIGRATE_EXIT="${FAKE_MIGRATE_EXIT:-0}" \
-    FAKE_HOSTNAME="${FAKE_HOSTNAME:-apps}" \
+    FAKE_HOSTNAME="${FAKE_HOSTNAME:-apps}" FAKE_IMAGES="${FAKE_IMAGES:-}" FAKE_RM_FAIL="${FAKE_RM_FAIL:-}" \
     bash "$root/host/home-deploy" demo "$1" <"${2:-/dev/null}" >"$flow/out" 2>&1
 }
 tag_now() { sed -n 's/^IMAGE_TAG=//p' "$flow/srv/demo/.env" | tail -n 1; }
@@ -108,9 +110,11 @@ deploy_cmd "deploy tag2 carlos"; status=$?
 check "flow: a later deploy pulls, backs up, migrates, then starts" '((status == 0)) && (($(line_of " pull ") < $(line_of "run --rm backup") && $(line_of "run --rm backup") < $(line_of "run --rm migrate") && $(line_of "run --rm migrate") < $(line_of " up -d")))'
 check "flow: the previous version is kept" '[[ $(tag_now) == tag2 ]] && grep -qx IMAGE_TAG=tag1 "$flow/srv/demo/.deploy/prev/.env"'
 
+: >"$FAKE_LOG"
 FAKE_HEALTH_EXIT=22 deploy_cmd "deploy tag3 carlos"; status=$?
 check "flow: a failed health check fails the deploy and puts the previous version back" '((status != 0)) && [[ $(tag_now) == tag2 ]]'
 check "flow: the rollback says the migration already ran" 'grep -q "migration already ran" "$flow/out" && [[ $(last_history) == *"tag3 rolled back"* ]]'
+check "flow: a deploy that rolls back removes no image" '! grep -q "^image " "$FAKE_LOG"'
 
 : >"$FAKE_LOG"
 FAKE_BACKUP_EXIT=1 deploy_cmd "deploy tag4 carlos"; status=$?
@@ -119,6 +123,7 @@ check "flow: a failed backup stops before migrating or starting" '((status != 0)
 : >"$FAKE_LOG"
 FAKE_MIGRATE_EXIT=1 deploy_cmd "deploy tag4 carlos"; status=$?
 check "flow: a failed migration keeps the running version" '((status != 0)) && [[ $(tag_now) == tag2 ]] && ! grep -q " up -d" "$FAKE_LOG"'
+check "flow: a deploy that stops before starting removes no image" '! grep -q "^image " "$FAKE_LOG"'
 
 deploy_cmd upload-compose "$fixtures/bad.yaml"
 : >"$FAKE_LOG"
@@ -139,6 +144,19 @@ check "flow: a bad tag is refused" '((status != 0)) && grep -q "bad image tag" "
 
 deploy_cmd "shell"; status=$?
 check "flow: unknown requests are refused" '((status != 0)) && grep -q "unknown request" "$flow/out"'
+
+images=$'ghcr.io/example/demo:tag0\nghcr.io/example/demo:tag2\nghcr.io/example/demo:tag6\nghcr.io/example/demo:tag7\nghcr.io/example/demo:latest\nghcr.io/example/other:tag0\npostgres:16-alpine'
+removed() { sed -n 's/^image rm //p' "$FAKE_LOG" | sort | tr '\n' ' '; }
+
+: >"$FAKE_LOG"
+FAKE_IMAGES=$images deploy_cmd "deploy tag7 carlos"; status=$?
+check "clean-up: a healthy deploy removes the app's builds except the running and previous ones" '((status == 0)) && [[ $(removed) == "ghcr.io/example/demo:latest ghcr.io/example/demo:tag0 ghcr.io/example/demo:tag6 " ]]'
+check "clean-up: dangling images go after the old builds" '(($(line_of "^image prune") > $(grep -n "^image rm " "$FAKE_LOG" | tail -n 1 | cut -d: -f1)))'
+check "clean-up: other apps' images and third-party images stay" '! grep -q -e "^image rm ghcr.io/example/other" -e "^image rm postgres" "$FAKE_LOG"'
+
+: >"$FAKE_LOG"
+FAKE_IMAGES=$images FAKE_RM_FAIL=ghcr.io/example/demo:tag2 deploy_cmd "deploy tag8 carlos"; status=$?
+check "clean-up: a failed removal still deploys and names the image it kept" '((status == 0)) && grep -q "deployed tag8" "$flow/out" && grep -q "kept ghcr.io/example/demo:tag2" "$flow/out" && grep -q "^image rm ghcr.io/example/demo:tag0" "$FAKE_LOG" && grep -q "^image prune" "$FAKE_LOG"'
 
 if ((failures)); then
   printf '%d failed\n' "$failures"
