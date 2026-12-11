@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_LOG"
+[[ $1 != status ]] || exit 2
+[[ -z ${FAKE_QM_FAIL:-} || " $* " != *" $FAKE_QM_FAIL "* ]] || exit 1

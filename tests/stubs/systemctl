@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >>"$FAKE_LOG"

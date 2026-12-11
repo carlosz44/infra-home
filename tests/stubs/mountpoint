@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+printf 'mountpoint %s\n' "$*" >>"$FAKE_LOG"
+[[ -e $FAKE_DISK/mounted ]]

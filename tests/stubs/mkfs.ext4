@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+printf 'mkfs.ext4 %s\n' "$*" >>"$FAKE_LOG"
+printf 'UUID=%s\nTYPE=ext4\n' "${FAKE_NEW_UUID:-00000000-0000-4000-8000-000000000001}" >"$FAKE_DISK/probe"

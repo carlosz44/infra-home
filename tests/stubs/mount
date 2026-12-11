@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+printf 'mount %s\n' "$*" >>"$FAKE_LOG"
+sed -n 's/^UUID=//p' "$FAKE_DISK/probe" >"$FAKE_DISK/mounted"

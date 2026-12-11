@@ -16,8 +16,8 @@ browser ──► edge (Caddy, *.home.<domain>) ──► <guest>:<port> (Proxmo
 - `.github/workflows/deploy.yml`: the reusable build and deploy workflow every app calls
 - `.github/workflows/check.yml`: shellcheck, actionlint, `tests/run.sh` and `tests/edge.sh`
 - `apps/`: the registry of apps, guests and ports, and the conventions every app follows
-- `host/`: what an app guest runs: `home-deploy`, its compose policy, and the install scripts
-- `proxmox/`: the Debian 13 cloud-init template, a script that creates a guest from it, and the apps guest's firewall
+- `host/`: what an app guest runs: `home-deploy`, its compose policy, the install scripts, and `data-disk.sh` for a guest whose data lives on its own disk
+- `proxmox/`: the Debian 13 cloud-init template, `new-vm.sh`, which creates a guest from it with an optional data disk, and each guest's firewall (`apps.fw`, `hestia.fw`)
 - `.github/dependabot.yml`: weekly updates for edge's images
 - `edge/`: what edge runs from a clone: Caddy built with the Cloudflare DNS module, cloudflared and Pocket ID, every outside address and name in `edge/.env`
 - `tailscale/policy.hujson`: the tags and grants the pipeline needs
@@ -64,6 +64,10 @@ git clone https://github.com/carlosz44/infra-home /opt/infra-home
 /opt/infra-home/host/install-deploy.sh
 /opt/infra-home/host/add-deploy-key.sh <app> <public-key-file>
 ```
+
+A guest whose data lives on its own disk, like `hestia`, is created with `new-vm.sh`'s sixth argument, the data disk's size in GiB, which Proxmox adds as `scsi1` with the system disk's options. On the guest, `data-disk.sh <app>` runs after `install-docker.sh` and before `install-deploy.sh`. It formats a blank disk as ext4 or keeps an ext4 one, mounts it at `/srv/<app>` by UUID with `nofail`, locks the empty mount point, and makes Docker require the mount. A guest that boots without the disk still answers SSH, but Docker stays down and nothing lands on the system disk. It refuses anything it would have to overwrite, and a second run changes nothing.
+
+`qm destroy` deletes every disk attached to the VM. To rebuild such a guest and keep its data, first move its data disk to a stopped placeholder VM with `qm disk move <id> scsi1 --target-vmid <placeholder> --target-disk scsi1`. Recreate the guest without the sixth argument, stop it, move the disk back the same way, start it and run `data-disk.sh <app>` again.
 
 `home-deploy` runs as root through `sudo`, and only through the deploy user's forced command, one key per app. It keeps the previous compose file and `.env` in `/srv/<app>/.deploy/prev`, rolls back when the new version fails its health check, and `sudo home-deploy <app> rollback` swaps back by hand. Once the new version is healthy on the guest, it removes the app's other builds, keeping the running and previous ones, then dangling images. A removal that fails is named in the output and doesn't fail the deploy. Other apps' images and third-party images stay. `sudo home-deploy <app> status` shows the running tag and the last deploys.
 

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+printf 'findmnt %s\n' "$*" >>"$FAKE_LOG"
+cat "$FAKE_DISK/mounted"

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+printf 'blkid %s\n' "$*" >>"$FAKE_LOG"
+[[ -z ${FAKE_BLKID_EXIT:-} ]] || exit "$FAKE_BLKID_EXIT"
+[[ -s $FAKE_DISK/probe ]] || exit 2
+cat "$FAKE_DISK/probe"
