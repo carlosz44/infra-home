@@ -1,3 +1,13 @@
+x-addresses:
+  caddy: &caddy-address 10.231.0.10
+  cloudflared: &cloudflared-address 10.231.0.20
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   caddy:
     build: .
@@ -12,17 +22,55 @@ services:
       ATLAS_HOST: ${ATLAS_HOST}
       JELLYFIN_HOST: ${JELLYFIN_HOST}
       APPS_HOST: ${APPS_HOST}
+      CLOUDFLARED_ADDRESS: *cloudflared-address
+      FAMILIA_NAME: ${FAMILIA_NAME}
+      HESTIA_HOST: ${HESTIA_HOST}
+      AUTH_NAME: ${AUTH_NAME}
     volumes:
       - ./caddy:/etc/caddy:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      default:
+        ipv4_address: *caddy-address
     mem_limit: 256m
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *logging
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    networks:
+      default:
+        ipv4_address: *cloudflared-address
+    mem_limit: 128m
+    logging: *logging
+
+  pocket-id:
+    image: ghcr.io/pocket-id/pocket-id:v3.0.0
+    restart: unless-stopped
+    environment:
+      APP_URL: https://${AUTH_NAME}
+      TRUST_PROXY: *caddy-address
+      ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY}
+      ANALYTICS_DISABLED: "true"
+    volumes:
+      - pocket_id_data:/app/data
+      - pocket_id_cache:/app/cache
+    mem_limit: 256m
+    logging: *logging
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.231.0.0/24
+          ip_range: 10.231.0.128/25
 
 volumes:
   caddy_data:
   caddy_config:
+  pocket_id_data:
+  pocket_id_cache:

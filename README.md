@@ -18,7 +18,8 @@ browser ──► edge (Caddy, *.home.<domain>) ──► <guest>:<port> (Proxmo
 - `apps/`: the registry of apps, guests and ports, and the conventions every app follows
 - `host/`: what an app guest runs: `home-deploy`, its compose policy, and the install scripts
 - `proxmox/`: the Debian 13 cloud-init template, a script that creates a guest from it, and the apps guest's firewall
-- `edge/`: edge's Caddy, built with the Cloudflare DNS module and run from a clone on edge, every address and name in `edge/.env`
+- `.github/dependabot.yml`: weekly updates for edge's images
+- `edge/`: what edge runs from a clone: Caddy built with the Cloudflare DNS module, cloudflared and Pocket ID, every outside address and name in `edge/.env`
 - `tailscale/policy.hujson`: the tags and grants the pipeline needs
 
 ## Calling the workflow
@@ -68,16 +69,40 @@ git clone https://github.com/carlosz44/infra-home /opt/infra-home
 
 ## On edge
 
-Edge runs `edge/` from a read-only clone at `/opt/infra-home`. Real values live only in `edge/.env` there, which git ignores. Copy it from `edge/.env.example`, fill it in and `chmod 600` it. No key and no runner live on edge, so a merged change reaches it by hand, as root in `/opt/infra-home/edge`:
+```
+LAN ──────────────────────────────────► Caddy :443  ─┬─► *.home.<domain>  ─► jellyfin, atlas, shed
+                                                      ├─► familia.<domain> ─► <hestia-ip>:8080
+                                                      └─► auth.<domain>    ─► pocket-id:1411
+internet ─► Cloudflare ─► cloudflared ─► Caddy :8443 ─┬─► familia.<domain> ─► <hestia-ip>:8080
+                                                      └─► auth.<domain>    ─► pocket-id:1411
+```
+
+Edge runs three containers from `edge/`:
+
+- `caddy` publishes 80 and 443 to the LAN. Its `:8443` listener exists only on edge's Docker network, for cloudflared.
+- `cloudflared` runs the remotely managed tunnel from `TUNNEL_TOKEN`, with no ports. Each of the tunnel's public hostnames points at `https://caddy:8443`, with that hostname as its Origin Server Name and TLS verification on. Without the name, cloudflared asks Caddy for a certificate for `caddy`, which it doesn't have.
+- `pocket-id` is the passkey sign-in for Hestia and Cloudflare Access. Its data lives in the named volume `pocket_id_data`, and its encryption key only in `edge/.env`.
+
+| Site | Listeners | Upstream | What edge adds |
+|---|---|---|---|
+| `*.home.<domain>` | 443 | jellyfin, atlas, shed | nothing |
+| `familia.<domain>` | 443, 8443 | `<hestia-ip>:8080` | security headers. `X-Via-Tunnel: 1` on 8443, removed on 443 |
+| `auth.<domain>` | 443, 8443 | `pocket-id:1411` | security headers. `/api/admin` and below answer 404 on 8443 |
+
+Caddy and cloudflared have fixed addresses on edge's Docker network, set once at the top of `edge/compose.yaml`. On `:8443`, Caddy takes the visitor's address from `Cf-Connecting-Ip` only when the request comes from cloudflared's address. `:443` trusts no proxy. Every `familia` and `auth` proxy sends that address as `X-Forwarded-For`, the site's name as `X-Forwarded-Host` and `https` as `X-Forwarded-Proto`, and drops the client's `X-Forwarded-Port`, `X-Forwarded-Prefix`, `X-Real-IP`, `Forwarded` and `Cf-Connecting-Ip`, since Hestia and Pocket ID trust what Caddy sends. Pocket ID trusts only Caddy's address. The security headers are HSTS, `nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: strict-origin-when-cross-origin`, and they replace the upstream's own.
+
+Pocket ID makes its first visitor the admin. Start it with no tunnel route for `auth.<domain>`, create the admin over the LAN in the same sitting, and add the route after.
+
+Edge runs `edge/` from a read-only clone at `/opt/infra-home`. Real values live only in `edge/.env` there, which git ignores. Copy it from `edge/.env.example`, fill it in and `chmod 600` it. No key and no runner live on edge, so a merged change reaches it by hand, as root in `/opt/infra-home/edge`, naming the services to apply:
 
 ```sh
 git -C /opt/infra-home pull
-docker compose up -d --build
+docker compose up -d --build caddy pocket-id
 docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
 ```
 
-`up` rebuilds and restarts only what changed. The reload makes Caddy read a changed Caddyfile without a restart, and keeps the running config if the new one doesn't load. Compose mounts the whole `edge/caddy/` folder, because a single bind-mounted file keeps showing the old file after `git pull` replaces it.
+Add `cloudflared` to the `up` line once `edge/.env` has its token. Without it, cloudflared would restart over and over. `up` rebuilds and restarts only what changed. A change to a service's environment recreates it, and recreating Caddy blinks every site. The reload makes Caddy read a changed Caddyfile without a restart, and keeps the running config if the new one doesn't load. Compose mounts the whole `edge/caddy/` folder, because a single bind-mounted file keeps showing the old file after `git pull` replaces it.
 
 ## Tests
 
-`tests/run.sh` needs bash, jq and the docker compose CLI (no daemon). `tests/edge.sh` needs Docker: it builds edge's image, checks its pins and validates the Caddyfile with the test values in `tests/edge/env`.
+`tests/run.sh` needs bash, jq and the docker compose CLI (no daemon). `tests/edge.sh` needs Docker and jq: it builds edge's image, checks its pins, validates the Caddyfile with the test values in `tests/edge/env` and checks the rendered compose file. Then it runs edge's stack as project `edge-test` with the override `tests/edge/compose.yaml`, which publishes no ports, has Caddy use its internal CA (`EDGE_TLS=tls_internal`), runs the real Pocket ID, puts a curl stand-in at cloudflared's address, and adds a stand-in upstream and a LAN client. Production leaves `EDGE_TLS` unset, so every site gets its certificate through the DNS challenge.

@@ -13,7 +13,7 @@ Adds to `~/Dev/CLAUDE.md` and never contradicts it.
 ## Commands
 
 - `tests/run.sh`: the compose policy against real `docker compose config` output, `home-deploy`'s helpers, and its whole flow with docker and curl stubbed (`tests/stubs/`). Needs jq and the docker compose CLI, not the daemon.
-- `tests/edge.sh`: builds edge's image, checks its pins, and validates the Caddyfile with the values in `tests/edge/env`. Needs Docker.
+- `tests/edge.sh`: edge's image pins, rendered compose file and Caddyfile, then its running stack with stand-ins, as the README's "Tests" describes. Needs Docker and jq.
 - Lint, as CI runs it: `docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 host/home-deploy host/*.sh proxmox/*.sh tests/*.sh tests/stubs/*` and `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.
 
 ## How it fits together
@@ -23,6 +23,7 @@ Adds to `~/Dev/CLAUDE.md` and never contradicts it.
 - `home-deploy` checks the compose file with `host/policy.jq`, pulls with the job's short-lived token, runs the `backup` and `migrate` hooks, starts the stack, checks health on the local port, removes the app's builds except the running and previous ones, checks health through edge, and rolls back the containers on failure.
 - Edge's Caddy routes each app's hostname to `<guest-ip>:<port>`. The Proxmox VM firewall lets only edge reach the app ports, because Docker bypasses ufw.
 - Edge runs `edge/` from a read-only clone at `/opt/infra-home`, with real values only in `edge/.env` there. A merged change reaches it by hand: `git pull`, then the compose commands in the README's "On edge".
+- Edge also runs cloudflared and Pocket ID. The tunnel reaches Caddy only on `:8443`, which trusts `Cf-Connecting-Ip` from cloudflared's fixed address alone, and serves only `familia` and `auth`.
 
 ## Guardrails
 

@@ -1,0 +1,21 @@
+x-curl: &curl
+  image: curlimages/curl:8.23.0
+  init: true
+  command: ["tail", "-f", "/dev/null"]
+
+services:
+  caddy:
+    image: ${EDGE_TEST_IMAGE}
+    ports: !reset []
+    environment:
+      EDGE_TLS: tls_internal
+
+  cloudflared: *curl
+
+  upstream:
+    image: ${EDGE_TEST_IMAGE}
+    pull_policy: never
+    volumes:
+      - ../tests/edge/upstream:/etc/caddy:ro
+
+  lan: *curl

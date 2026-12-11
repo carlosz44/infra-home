@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /edge
+    schedule:
+      interval: weekly
+    groups:
+      caddy:
+        patterns: ["*"]
+  - package-ecosystem: docker-compose
+    directory: /edge
+    schedule:
+      interval: weekly
+    groups:
+      docker-compose-minor-and-patch:
+        update-types: [minor, patch]
