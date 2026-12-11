@@ -39,6 +39,13 @@
 (proxy) {
 	reverse_proxy {args[0]} {
 		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Host {host}
+		header_up X-Forwarded-Proto https
+		header_up -X-Forwarded-Port
+		header_up -X-Forwarded-Prefix
+		header_up -X-Real-IP
+		header_up -Forwarded
+		header_up -Cf-Connecting-Ip
 	}
 }
 
@@ -95,7 +102,8 @@
 	import security_headers
 	import tunnel
 
-	handle /api/admin/* {
+	@admin path /api/admin /api/admin/*
+	handle @admin {
 		respond 404
 	}
 

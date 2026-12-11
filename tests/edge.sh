@@ -6,6 +6,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 edge=$root/edge
 image="edge-test-caddy"
+export EDGE_TEST_IMAGE=$image
 env_file=$root/tests/edge/env
 value() { sed -n "s/^$1=//p" "$env_file"; }
 home=$(value HOME_DOMAIN)
@@ -71,7 +72,7 @@ else
   cat "$tmp/validate.log"
 fi
 
-caddy_run "$edge/caddy" adapt >"$tmp/adapted.json" 2>/dev/null
+caddy_run "$edge/caddy" adapt >"$tmp/adapted.json" 2>"$tmp/adapt.log" || true
 check "caddyfile: without EDGE_TLS, certificates come only from the DNS challenge" 'grep -q "\"name\":\"cloudflare\"" "$tmp/adapted.json" && ! grep -q "\"module\":\"internal\"" "$tmp/adapted.json"'
 
 mkdir "$tmp/broken"
@@ -86,15 +87,18 @@ from() {
   compose exec -T "$client" curl -sk --max-time 5 --connect-to ::caddy: "$@"
 }
 
-header() {
-  tr -d '\r' <"$1" | awk -v name="$2" 'NF == 0 { exit } tolower($1) == tolower(name) ":" { sub(/^[^:]*: */, ""); print }'
+# Reads curl -i output to the end, so pipefail never sees a SIGPIPE.
+field() {
+  tr -d '\r' <"$2" | awk -v part="$1" -v name="$3" 'NF == 0 { body = 1; next } (part == "body") == (body == 1) && tolower($1) == tolower(name) ":" { sub(/^[^:]*: */, ""); print }'
 }
-
+header() { field head "$@"; }
 # The stand-in upstream writes the request headers it received into its body.
-seen() {
-  tr -d '\r' <"$1" | awk -v name="$2" 'NF == 0 { body = 1; next } body && tolower($1) == tolower(name) ":" { sub(/^[^:]*: */, ""); print }'
-}
+seen() { field body "$@"; }
 from_upstream() { grep -q "^x-via-tunnel:" "$1"; }
+security_headers() {
+  [[ $(header "$1" Strict-Transport-Security) == "max-age=31536000" && $(header "$1" X-Content-Type-Options) == nosniff &&
+    $(header "$1" X-Frame-Options) == DENY && $(header "$1" Referrer-Policy) == strict-origin-when-cross-origin ]]
+}
 
 compose down --volumes --remove-orphans >/dev/null 2>&1
 if ! compose up --detach --no-build --quiet-pull >"$tmp/up.log" 2>&1; then
@@ -118,45 +122,52 @@ from lan -i "https://shed.$home/" >"$tmp/shed" || true
 check "shed: answers through :443 from its upstream" 'from_upstream "$tmp/shed"'
 check "shed: edge adds no security headers and keeps the upstream's X-Frame-Options" '[[ -z $(header "$tmp/shed" Strict-Transport-Security)$(header "$tmp/shed" X-Content-Type-Options)$(header "$tmp/shed" Referrer-Policy) && $(header "$tmp/shed" X-Frame-Options) == SAMEORIGIN ]]'
 
-spoofed=(-H "X-Forwarded-For: 198.51.100.9" -H "Cf-Connecting-Ip: 203.0.113.7")
+visitor_ip=203.0.113.7
+spoofed=(-H "X-Forwarded-For: 198.51.100.9" -H "Cf-Connecting-Ip: $visitor_ip" -H "X-Forwarded-Host: evil.example"
+  -H "X-Forwarded-Proto: http" -H "X-Forwarded-Port: 8080" -H "X-Forwarded-Prefix: /evil" -H "X-Real-IP: 198.51.100.9"
+  -H "Forwarded: for=198.51.100.9;host=evil.example")
 from lan -i "${spoofed[@]}" -H "X-Via-Tunnel: 1" "https://$familia/" >"$tmp/familia-lan" || true
 from cloudflared -i "${spoofed[@]}" -H "X-Via-Tunnel: 0" "https://$familia:8443/" >"$tmp/familia-tunnel" || true
 from lan -i "${spoofed[@]}" "https://$familia:8443/" >"$tmp/familia-tunnel-from-lan" || true
 
 check "familia: answers from its upstream on :443 and :8443" 'from_upstream "$tmp/familia-lan" && from_upstream "$tmp/familia-tunnel"'
-check "familia :443: the upstream sees no tunnel mark, even when the client sends one" 'from_upstream "$tmp/familia-lan" && [[ -z $(seen "$tmp/familia-lan" X-Via-Tunnel) ]]'
+check "familia :443: the upstream gets no tunnel mark, even when the client sends one" '[[ $(seen "$tmp/familia-lan" X-Via-Tunnel) == absent ]]'
 check "familia :8443: the upstream sees the tunnel mark 1, whatever the client sends" '[[ $(seen "$tmp/familia-tunnel" X-Via-Tunnel) == 1 ]]'
 check "familia :443: X-Forwarded-For is the LAN client's address, ignoring what it sends" '[[ -n $lan_address && $(seen "$tmp/familia-lan" X-Forwarded-For) == "$lan_address" ]]'
-check "familia :8443: X-Forwarded-For is the visitor's address from cloudflared" '[[ $(seen "$tmp/familia-tunnel" X-Forwarded-For) == 203.0.113.7 ]]'
+check "familia :8443: X-Forwarded-For is the visitor's address from cloudflared" '[[ $(seen "$tmp/familia-tunnel" X-Forwarded-For) == "$visitor_ip" ]]'
 check "familia :8443: Cf-Connecting-Ip counts only from cloudflared's address" '[[ -n $lan_address && $(seen "$tmp/familia-tunnel-from-lan" X-Forwarded-For) == "$lan_address" ]]'
 
 for listener in lan tunnel; do
-  check "familia via $listener: edge sets the four security headers, with one X-Frame-Options" '[[ $(header "$tmp/familia-$listener" Strict-Transport-Security) == "max-age=31536000" && $(header "$tmp/familia-$listener" X-Content-Type-Options) == nosniff && $(header "$tmp/familia-$listener" X-Frame-Options) == DENY && $(header "$tmp/familia-$listener" Referrer-Policy) == strict-origin-when-cross-origin ]]'
+  check "familia via $listener: edge sets the four security headers, with one X-Frame-Options" 'security_headers "$tmp/familia-$listener"'
+  check "familia via $listener: the upstream gets edge's host and https, and none of the client's other forwarding headers" '[[ $(seen "$tmp/familia-$listener" X-Forwarded-Host) == "$familia" && $(seen "$tmp/familia-$listener" X-Forwarded-Proto) == https && -z $(seen "$tmp/familia-$listener" X-Forwarded-Port)$(seen "$tmp/familia-$listener" X-Forwarded-Prefix)$(seen "$tmp/familia-$listener" X-Real-IP)$(seen "$tmp/familia-$listener" Forwarded)$(seen "$tmp/familia-$listener" Cf-Connecting-Ip) ]]'
 done
 
 redirect=$(from lan --output /dev/null --write-out '%{http_code} %{redirect_url}' "http://$familia/") || true
 check "familia: plain HTTP redirects to https on 443" '[[ $redirect == "308 https://$familia/" ]]'
 
 status() { from "$@" --output /dev/null --write-out '%{http_code}' || true; }
-visitor=(-H "Cf-Connecting-Ip: 203.0.113.7")
+visitor=(-H "Cf-Connecting-Ip: $visitor_ip")
 
 from lan -i "https://$auth/login" >"$tmp/auth-lan" || true
 from cloudflared -i "${visitor[@]}" "https://$auth:8443/login" >"$tmp/auth-tunnel" || true
 page=$(from cloudflared --location "${visitor[@]}" --output /dev/null --write-out '%{http_code} %{content_type}' "https://$auth:8443/login") || true
 check "auth :8443: the sign-in page loads" '[[ $page == "200 text/html"* ]]'
 for listener in lan tunnel; do
-  check "auth via $listener: edge sets the four security headers, with one X-Frame-Options" '[[ $(header "$tmp/auth-$listener" Strict-Transport-Security) == "max-age=31536000" && $(header "$tmp/auth-$listener" X-Content-Type-Options) == nosniff && $(header "$tmp/auth-$listener" X-Frame-Options) == DENY && $(header "$tmp/auth-$listener" Referrer-Policy) == strict-origin-when-cross-origin ]]'
+  check "auth via $listener: edge sets the four security headers, with one X-Frame-Options" 'security_headers "$tmp/auth-$listener"'
 done
 
 check "auth :443: the admin API reaches Pocket ID, which asks for a session" '[[ $(status lan "https://$auth/api/admin/users") == 401 ]]'
-check "auth :8443: edge answers 404 for the admin API" '[[ $(status cloudflared "${visitor[@]}" "https://$auth:8443/api/admin/users") == 404 ]]'
-check "auth :8443: an encoded admin path gets the same 404" '[[ $(status cloudflared "${visitor[@]}" "https://$auth:8443/api/%61dmin/users") == 404 ]]'
+# Caddy's own 404 has no body, so no Content-Type, unlike Pocket ID's.
+blocked() { [[ $(from cloudflared "${visitor[@]}" --output /dev/null --write-out '%{http_code} %{content_type}' "https://$auth:8443$1") == "404 " ]]; }
+check "auth :8443: edge answers 404 for the admin API" 'blocked /api/admin/users'
+check "auth :8443: an encoded admin path gets the same 404" 'blocked /api/%61dmin/users'
+check "auth :8443: the bare admin path gets the same 404" 'blocked /api/admin && blocked "/api/admin?x=1"'
 
 from cloudflared -X POST "${visitor[@]}" --output /dev/null --write-out '%{stderr}%{http_code}\n' \
   "https://$auth:8443/api/webauthn/login/finish?try=[1-15]" 2>"$tmp/limited" >/dev/null || true
 check "auth :8443: one visitor's passkey sign-ins hit Pocket ID's limit" 'grep -qx 429 "$tmp/limited"'
 other=$(status cloudflared -X POST -H "Cf-Connecting-Ip: 203.0.113.8" "https://$auth:8443/api/webauthn/login/finish")
-check "auth :8443: another visitor isn't limited" '[[ $other =~ ^[1-5][0-9][0-9]$ && $other != 429 ]]'
+check "auth :8443: another visitor reaches Pocket ID, which refuses the empty sign-in instead of limiting it" '[[ $other == 400 ]]'
 
 if ((failures)); then
   printf '%d failed\n' "$failures"

@@ -5,6 +5,7 @@ x-curl: &curl
 
 services:
   caddy:
+    image: ${EDGE_TEST_IMAGE}
     ports: !reset []
     environment:
       EDGE_TLS: tls_internal
@@ -12,7 +13,7 @@ services:
   cloudflared: *curl
 
   upstream:
-    image: edge-test-caddy
+    image: ${EDGE_TEST_IMAGE}
     pull_policy: never
     volumes:
       - ../tests/edge/upstream:/etc/caddy:ro

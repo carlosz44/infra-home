@@ -70,24 +70,26 @@ git clone https://github.com/carlosz44/infra-home /opt/infra-home
 ## On edge
 
 ```
-LAN ──────────────────────────────────► Caddy :443  ──┬─► *.home.<domain>  ─► jellyfin, atlas, shed
-internet ─► Cloudflare ─► cloudflared ─► Caddy :8443 ──┼─► familia.<domain> ─► <hestia-ip>:8080
-                                                       └─► auth.<domain>    ─► pocket-id:1411
+LAN ──────────────────────────────────► Caddy :443  ─┬─► *.home.<domain>  ─► jellyfin, atlas, shed
+                                                      ├─► familia.<domain> ─► <hestia-ip>:8080
+                                                      └─► auth.<domain>    ─► pocket-id:1411
+internet ─► Cloudflare ─► cloudflared ─► Caddy :8443 ─┬─► familia.<domain> ─► <hestia-ip>:8080
+                                                      └─► auth.<domain>    ─► pocket-id:1411
 ```
 
 Edge runs three containers from `edge/`:
 
 - `caddy` publishes 80 and 443 to the LAN. Its `:8443` listener exists only on edge's Docker network, for cloudflared.
-- `cloudflared` runs the remotely managed tunnel from `TUNNEL_TOKEN`, with no ports. The tunnel's public hostnames point at `https://caddy:8443`.
+- `cloudflared` runs the remotely managed tunnel from `TUNNEL_TOKEN`, with no ports. Each of the tunnel's public hostnames points at `https://caddy:8443`, with that hostname as its Origin Server Name and TLS verification on. Without the name, cloudflared asks Caddy for a certificate for `caddy`, which it doesn't have.
 - `pocket-id` is the passkey sign-in for Hestia and Cloudflare Access. Its data lives in the named volume `pocket_id_data`, and its encryption key only in `edge/.env`.
 
 | Site | Listeners | Upstream | What edge adds |
 |---|---|---|---|
 | `*.home.<domain>` | 443 | jellyfin, atlas, shed | nothing |
 | `familia.<domain>` | 443, 8443 | `<hestia-ip>:8080` | security headers. `X-Via-Tunnel: 1` on 8443, removed on 443 |
-| `auth.<domain>` | 443, 8443 | `pocket-id:1411` | security headers. `/api/admin/*` answers 404 on 8443 |
+| `auth.<domain>` | 443, 8443 | `pocket-id:1411` | security headers. `/api/admin` and below answer 404 on 8443 |
 
-Caddy and cloudflared have fixed addresses on edge's Docker network, set once at the top of `edge/compose.yaml`. On `:8443`, Caddy takes the visitor's address from `Cf-Connecting-Ip` only when the request comes from cloudflared's address. `:443` trusts no proxy. Every `familia` and `auth` proxy sends that address as `X-Forwarded-For`, and Pocket ID trusts only Caddy's address. The security headers are HSTS, `nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: strict-origin-when-cross-origin`, and they replace the upstream's own.
+Caddy and cloudflared have fixed addresses on edge's Docker network, set once at the top of `edge/compose.yaml`. On `:8443`, Caddy takes the visitor's address from `Cf-Connecting-Ip` only when the request comes from cloudflared's address. `:443` trusts no proxy. Every `familia` and `auth` proxy sends that address as `X-Forwarded-For`, the site's name as `X-Forwarded-Host` and `https` as `X-Forwarded-Proto`, and drops the client's `X-Forwarded-Port`, `X-Forwarded-Prefix`, `X-Real-IP`, `Forwarded` and `Cf-Connecting-Ip`, since Hestia and Pocket ID trust what Caddy sends. Pocket ID trusts only Caddy's address. The security headers are HSTS, `nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: strict-origin-when-cross-origin`, and they replace the upstream's own.
 
 Pocket ID makes its first visitor the admin. Start it with no tunnel route for `auth.<domain>`, create the admin over the LAN in the same sitting, and add the route after.
 
