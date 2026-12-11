@@ -97,11 +97,16 @@ line_in() { grep -n -m 1 -e "$2" "$1" | cut -d: -f1; }
 line_of() { line_in "$FAKE_LOG" "$1"; }
 last_history() { tail -n 1 "$flow/srv/demo/.deploy/history"; }
 
+deploy_cmd status; status=$?
+check "status: before the first deploy it says so and succeeds" '((status == 0)) && grep -qx "demo is not deployed yet" "$flow/out" && ! grep -q " ps " "$FAKE_LOG"'
+
 deploy_cmd upload-compose "$fixtures/good.yaml"
 deploy_cmd upload-env "$flow/env.in"
 : >"$FAKE_LOG"
 deploy_cmd "deploy tag1 carlos"; status=$?
 check "flow: the first deploy succeeds" '((status == 0))'
+deploy_cmd status; status=$?
+check "status: after a deploy it shows the tag and the containers" '((status == 0)) && grep -qx "tag: tag1" "$flow/out" && grep -q " ps " "$FAKE_LOG"'
 check "flow: the first deploy migrates and skips the backup" 'grep -q "run --rm migrate" "$FAKE_LOG" && ! grep -q "run --rm backup" "$FAKE_LOG"'
 check "flow: .env keeps the uploaded lines and gets IMAGE_TAG" '[[ $(tag_now) == tag1 ]] && grep -qx SECRET=1 "$flow/srv/demo/.env"'
 check "flow: the staging folder is removed" '[[ ! -e $flow/srv/demo/.deploy/next ]]'

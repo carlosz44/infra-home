@@ -234,6 +234,10 @@ do_rollback() {
 }
 
 do_status() {
+  if [[ ! -f $DIR/compose.yaml ]]; then
+    echo "$APP is not deployed yet"
+    return 0
+  fi
   printf 'tag: %s\n' "$(current_tag)"
   compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Image}}'
   [[ -f $STATE/history ]] && tail -n 5 "$STATE/history"
