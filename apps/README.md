@@ -13,7 +13,7 @@ Hestia runs alone on the `hestia` guest, on port 8080, which the Proxmox firewal
 - One Compose project per app in `/srv/<app>`, with `name: <app>` in the file.
 - Only the web entry point publishes a port, the registry's. Databases and workers publish nothing.
 - Every service has a `mem_limit` (or `deploy.resources.limits.memory`) and json-file logging with `max-size` and `max-file`.
-- Images come from the registry. No `build`.
+- Images come from the registry. No `build`. The app's own images use `${IMAGE_TAG}`, which is how `home-deploy` tells them from third-party images when it removes old builds.
 - No `privileged`, `cap_add`, `devices`, `security_opt`, host namespaces, `volumes_from` or `external_links`.
 - Bind mounts and file secrets stay inside `/srv/<app>`. Named volumes and networks belong to the project, never `external`.
 - Each app brings its own database container. No Caddy inside the app: edge's Caddy routes `<app-host>.home.<domain>` to `<apps-ip>:<port>`.

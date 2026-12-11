@@ -11,5 +11,13 @@ case " $* " in
   *" run --rm backup "*) exit "${FAKE_BACKUP_EXIT:-0}" ;;
   *" run --rm migrate "*) exit "${FAKE_MIGRATE_EXIT:-0}" ;;
   *" up "*) exit "${FAKE_UP_EXIT:-0}" ;;
+  *" image ls "*)
+    # FAKE_IMAGES holds one <repo>:<tag> per line. Prints the tags of the repo named last.
+    while IFS= read -r ref; do
+      if [[ $ref == "${!#}":* ]]; then printf '%s\n' "${ref#"${!#}":}"; fi
+    done <<<"${FAKE_IMAGES:-}"
+    exit 0
+    ;;
+  *" image rm "*) [[ " ${FAKE_RM_FAIL:-} " != *" ${!#} "* ]] || exit 1 ;;
 esac
 exit 0

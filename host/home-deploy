@@ -140,6 +140,25 @@ roll_back() {
   die "$reason. Rolled back"
 }
 
+# Keeps the running and previous builds of the app's own images, those tagged with this build's tag.
+clean_up() {
+  local prev="" image repo tag
+  if [[ -f $STATE/prev/.env ]]; then prev=$(sed -n 's/^IMAGE_TAG=//p' "$STATE/prev/.env" | tail -n 1); fi
+  while IFS= read -r image; do
+    [[ $image == *":$TAG" ]] || continue
+    repo=${image%":$TAG"}
+    while IFS= read -r tag; do
+      [[ -n $tag && $tag != "$TAG" && $tag != "$prev" ]] || continue
+      if docker image rm "$repo:$tag" >/dev/null; then
+        say "removed $repo:$tag"
+      else
+        printf 'home-deploy: warning: kept %s:%s, removing it failed\n' "$repo" "$tag" >&2
+      fi
+    done < <(docker image ls --format '{{.Tag}}' "$repo")
+  done < <(compose --profile deploy config --images | sort -u)
+  docker image prune --force >/dev/null || printf 'home-deploy: warning: removing dangling images failed\n' >&2
+}
+
 do_deploy() {
   local user=$2 url=${3:-}
   TAG=$1
@@ -190,6 +209,7 @@ do_deploy() {
   say "health check on port $PORT"
   wait_healthy "http://127.0.0.1:$PORT$HEALTH" || roll_back "health check failed"
   record "$TAG" ok
+  clean_up
 
   if [[ -n $url ]]; then
     say "health check through the proxy"

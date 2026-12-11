@@ -7,7 +7,7 @@ app repo ──calls──► .github/workflows/deploy.yml (this repo)
                      build job: docker build ─► ghcr.io/<owner>/<app>:<build tag>
                      deploy job: join tailnet as tag:ci (OIDC, no stored secret)
                                  ssh deploy@<guest> ─► forced command: home-deploy <app> "<request>"
-                                                        check compose ─► pull ─► backup ─► migrate ─► up ─► health
+                                                        check compose ─► pull ─► backup ─► migrate ─► up ─► health ─► clean-up
 browser ──► edge (Caddy, *.home.<domain>) ──► <guest>:<port> (Proxmox firewall: edge only)
 ```
 
@@ -64,7 +64,7 @@ git clone https://github.com/carlosz44/infra-home /opt/infra-home
 /opt/infra-home/host/add-deploy-key.sh <app> <public-key-file>
 ```
 
-`home-deploy` runs as root through `sudo`, and only through the deploy user's forced command, one key per app. It keeps the previous compose file and `.env` in `/srv/<app>/.deploy/prev`, rolls back when the new version fails its health check, and `sudo home-deploy <app> rollback` swaps back by hand. `sudo home-deploy <app> status` shows the running tag and the last deploys.
+`home-deploy` runs as root through `sudo`, and only through the deploy user's forced command, one key per app. It keeps the previous compose file and `.env` in `/srv/<app>/.deploy/prev`, rolls back when the new version fails its health check, and `sudo home-deploy <app> rollback` swaps back by hand. Once the new version is healthy on the guest, it removes the app's other builds, keeping the running and previous ones, then dangling images. A removal that fails is named in the output and doesn't fail the deploy. Other apps' images and third-party images stay. `sudo home-deploy <app> status` shows the running tag and the last deploys.
 
 ## Tests
 
