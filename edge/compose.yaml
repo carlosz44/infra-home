@@ -13,7 +13,7 @@ services:
       JELLYFIN_HOST: ${JELLYFIN_HOST}
       APPS_HOST: ${APPS_HOST}
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile
+      - ./caddy:/etc/caddy:ro
       - caddy_data:/data
       - caddy_config:/config
     mem_limit: 256m
