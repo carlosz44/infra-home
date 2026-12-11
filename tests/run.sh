@@ -158,6 +158,25 @@ check "clean-up: other apps' images and third-party images stay" '! grep -q -e "
 FAKE_IMAGES=$images FAKE_RM_FAIL=ghcr.io/example/demo:tag2 deploy_cmd "deploy tag8 carlos"; status=$?
 check "clean-up: a failed removal still deploys and names the image it kept" '((status == 0)) && grep -q "deployed tag8" "$flow/out" && grep -q "kept ghcr.io/example/demo:tag2" "$flow/out" && grep -q "^image rm ghcr.io/example/demo:tag0" "$FAKE_LOG" && grep -q "^image prune" "$FAKE_LOG"'
 
+new_vm() {
+  : >"$tmp/qm.log"
+  env PATH="$root/tests/stubs:$PATH" FAKE_LOG="$tmp/qm.log" STORAGE=vmdata LAN_PREFIX=192.0.2 LAN_GATEWAY=192.0.2.1 \
+    "$root/proxmox/new-vm.sh" "$@" >/dev/null 2>&1
+}
+qm_line() { grep -n -m1 -e "$1" "$tmp/qm.log" | cut -d: -f1; }
+
+new_vm hestia 40 2 4096 32 64; status=$?
+check "new-vm: a sixth argument adds a data disk as scsi1, on the same storage with the system disk's options" '((status == 0)) && grep -qx -- "set 140 --scsi1 vmdata:64,discard=on,ssd=1,iothread=1" "$tmp/qm.log"'
+check "new-vm: the data disk is added after the resize and before the start" '(($(qm_line "^resize 140") < $(qm_line "scsi1") && $(qm_line "scsi1") < $(qm_line "^start 140")))'
+
+new_vm shed 42 1 1024 16; status=$?
+check "new-vm: without a sixth argument it adds no second disk" '((status == 0)) && grep -q "^start 142" "$tmp/qm.log" && ! grep -q scsi1 "$tmp/qm.log"'
+
+for size in 64G 0 -1 x; do
+  new_vm hestia 40 2 4096 32 "$size"; status=$?
+  check "new-vm: data disk size '$size' fails before any VM is created" '((status != 0)) && ! grep -q "^clone" "$tmp/qm.log"'
+done
+
 if ((failures)); then
   printf '%d failed\n' "$failures"
   exit 1
