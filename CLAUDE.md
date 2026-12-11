@@ -13,6 +13,7 @@ Adds to `~/Dev/CLAUDE.md` and never contradicts it.
 ## Commands
 
 - `tests/run.sh`: the compose policy against real `docker compose config` output, `home-deploy`'s helpers, and its whole flow with docker and curl stubbed (`tests/stubs/`). Needs jq and the docker compose CLI, not the daemon.
+- `tests/edge.sh`: builds edge's image, checks its pins, and validates the Caddyfile with the values in `tests/edge/env`. Needs Docker.
 - Lint, as CI runs it: `docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 host/home-deploy host/*.sh proxmox/*.sh tests/*.sh tests/stubs/*` and `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.
 
 ## How it fits together
@@ -21,7 +22,7 @@ Adds to `~/Dev/CLAUDE.md` and never contradicts it.
 - Each app has its own deploy key, bound by a forced command to `sudo home-deploy <app> "<request>"`. That script is the only way from `deploy` to root.
 - `home-deploy` checks the compose file with `host/policy.jq`, pulls with the job's short-lived token, runs the `backup` and `migrate` hooks, starts the stack, checks health on the local port, removes the app's builds except the running and previous ones, checks health through edge, and rolls back the containers on failure.
 - Edge's Caddy routes each app's hostname to `<guest-ip>:<port>`. The Proxmox VM firewall lets only edge reach the app ports, because Docker bypasses ufw.
-- `edge/` mirrors `/opt/caddy` on edge as `private-docs/infra-home/atlas-runbook.md` (phase 5) records it, plus the shed route, a memory limit and log rotation. Real values move to `.env` placeholders. Edge still runs the runbook's files with values inline, so a change goes to both the runbook and `edge/`.
+- Edge runs `edge/` from a read-only clone at `/opt/infra-home`, with real values only in `edge/.env` there. A merged change reaches it by hand: `git pull`, then the compose commands in the README's "On edge".
 
 ## Guardrails
 

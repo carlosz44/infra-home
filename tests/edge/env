@@ -1,0 +1,6 @@
+CLOUDFLARE_API_TOKEN=edge_test_token_000000000000000000000000
+HOME_DOMAIN=home.example.test
+ACME_EMAIL=edge-test@example.test
+ATLAS_HOST=upstream
+JELLYFIN_HOST=upstream
+APPS_HOST=upstream

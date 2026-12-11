@@ -32,5 +32,5 @@ Write migrations so the previous version still runs against the new schema (expa
 1. Add a row to `registry.conf` and merge it.
 2. On the guest, as root: `git -C /opt/infra-home pull && /opt/infra-home/host/install-deploy.sh`.
 3. Add a deploy key for the app with `host/add-deploy-key.sh`.
-4. Add the app's host block to edge's `Caddyfile` and reload Caddy.
+4. Add the app's host block to `edge/caddy/Caddyfile`, merge it, and apply it on edge as the README's "On edge" says.
 5. In the app repo, call `.github/workflows/deploy.yml` from this repo (see the README) and set the secrets.
