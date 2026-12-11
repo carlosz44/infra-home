@@ -14,7 +14,7 @@ browser ──► edge (Caddy, *.home.<domain>) ──► <guest>:<port> (Proxmo
 ## Layout
 
 - `.github/workflows/deploy.yml`: the reusable build and deploy workflow every app calls
-- `.github/workflows/check.yml`: shellcheck, actionlint and `tests/run.sh`
+- `.github/workflows/check.yml`: shellcheck, actionlint, `tests/run.sh` and `tests/edge.sh`
 - `apps/`: the registry of apps, guests and ports, and the conventions every app follows
 - `host/`: what an app guest runs: `home-deploy`, its compose policy, and the install scripts
 - `proxmox/`: the Debian 13 cloud-init template, a script that creates a guest from it, and the apps guest's firewall
@@ -68,4 +68,4 @@ git clone https://github.com/carlosz44/infra-home /opt/infra-home
 
 ## Tests
 
-`tests/run.sh` needs bash, jq and the docker compose CLI (no daemon).
+`tests/run.sh` needs bash, jq and the docker compose CLI (no daemon). `tests/edge.sh` needs Docker: it builds edge's image, checks its pins and validates the Caddyfile with the test values in `tests/edge/env`.
