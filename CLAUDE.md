@@ -13,7 +13,7 @@ Adds to `~/Dev/CLAUDE.md` and never contradicts it.
 ## Commands
 
 - `tests/run.sh`: the compose policy against real `docker compose config` output, `home-deploy`'s helpers, and its whole flow with docker and curl stubbed (`tests/stubs/`). Needs jq and the docker compose CLI, not the daemon.
-- `tests/edge.sh`: builds edge's image, checks its pins, and validates the Caddyfile with the values in `tests/edge/env`. Needs Docker.
+- `tests/edge.sh`: builds edge's image, checks its pins, and validates the Caddyfile with the values in `tests/edge/env`. Then it runs edge's stack as project `edge-test`, with the override `tests/edge/compose.yaml`: no published ports, Caddy's internal CA through `EDGE_TLS=tls_internal`, a stand-in upstream and a LAN client. Needs Docker.
 - Lint, as CI runs it: `docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 host/home-deploy host/*.sh proxmox/*.sh tests/*.sh tests/stubs/*` and `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.
 
 ## How it fits together

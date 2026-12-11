@@ -1,0 +1,16 @@
+services:
+  caddy:
+    ports: !reset []
+    environment:
+      EDGE_TLS: tls_internal
+
+  upstream:
+    image: edge-test-caddy
+    pull_policy: never
+    volumes:
+      - ../tests/edge/upstream:/etc/caddy:ro
+
+  lan:
+    image: curlimages/curl:8.23.0
+    init: true
+    command: ["tail", "-f", "/dev/null"]

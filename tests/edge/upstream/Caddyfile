@@ -1,0 +1,12 @@
+{
+	admin off
+	auto_https off
+}
+
+:8080, :3001 {
+	header X-Frame-Options SAMEORIGIN
+	respond <<BODY
+		x-forwarded-for: {header.X-Forwarded-For}
+		x-via-tunnel: {header.X-Via-Tunnel}
+		BODY 200
+}

@@ -1,19 +1,25 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016,SC2034
-# Tests for edge: builds its image, checks the pins and validates the Caddyfile. Needs Docker.
+# Tests for edge: builds its image, checks the pins, validates the Caddyfile, then runs the stack with stand-ins. Needs Docker.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 edge=$root/edge
 image="edge-test-caddy"
+home=$(sed -n 's/^HOME_DOMAIN=//p' "$root/tests/edge/env")
 failures=0
 
 pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; failures=$((failures + 1)); }
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 
+compose() {
+  docker compose -p edge-test -f "$edge/compose.yaml" -f "$root/tests/edge/compose.yaml" \
+    --env-file "$root/tests/edge/env" "$@"
+}
+
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'compose down --volumes --remove-orphans >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
 
 docker build --quiet --tag "$image" "$edge" >/dev/null
 
@@ -40,13 +46,41 @@ else
   cat "$tmp/validate.log"
 fi
 
+docker run --rm --env-file "$root/tests/edge/env" -v "$edge/caddy:/etc/caddy:ro" "$image" \
+  caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile >"$tmp/adapted.json" 2>/dev/null
+check "caddyfile: without EDGE_TLS, certificates come only from the DNS challenge" 'grep -q "\"name\":\"cloudflare\"" "$tmp/adapted.json" && ! grep -q "\"module\":\"internal\"" "$tmp/adapted.json"'
+
 mkdir "$tmp/broken"
 cp "$edge/caddy/Caddyfile" "$tmp/broken/Caddyfile"
 printf '\nbroken.example.test {\n\tno_such_directive\n}\n' >>"$tmp/broken/Caddyfile"
 check "caddyfile: an unknown directive fails validation" '! validate "$tmp/broken" && grep -q no_such_directive "$tmp/validate.log"'
 
+# Each request reaches Caddy by its service name, on the URL's own port.
+lan_curl() { compose exec -T lan curl -sk --max-time 5 --connect-to ::caddy: "$@"; }
+
+header() {
+  tr -d '\r' <"$1" | awk -v name="$2" 'NF == 0 { exit } tolower($1) == tolower(name) ":" { sub(/^[^:]*: */, ""); print }'
+}
+
+compose down --volumes --remove-orphans >/dev/null 2>&1
+if ! compose up --detach --no-build --quiet-pull >"$tmp/up.log" 2>&1; then
+  cat "$tmp/up.log"
+  fail "stack: starts"
+  exit 1
+fi
+
+for _ in $(seq 30); do
+  lan_curl --fail --output /dev/null "https://shed.$home/" && break
+  sleep 1
+done
+
+lan_curl -i "https://shed.$home/" >"$tmp/shed" || true
+check "shed: answers through :443 from its upstream" 'grep -q "^x-via-tunnel:" "$tmp/shed"'
+check "shed: edge adds no security headers and keeps the upstream's X-Frame-Options" '[[ -z $(header "$tmp/shed" Strict-Transport-Security)$(header "$tmp/shed" X-Content-Type-Options)$(header "$tmp/shed" Referrer-Policy) && $(header "$tmp/shed" X-Frame-Options) == SAMEORIGIN ]]'
+
 if ((failures)); then
   printf '%d failed\n' "$failures"
+  compose logs caddy | tail -20
   exit 1
 fi
 echo "all passed"

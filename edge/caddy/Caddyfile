@@ -2,11 +2,19 @@
 	email {$ACME_EMAIL}
 }
 
-*.{$HOME_DOMAIN} {
+(tls_dns) {
 	tls {
 		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
 		resolvers 1.1.1.1
 	}
+}
+
+(tls_internal) {
+	tls internal
+}
+
+*.{$HOME_DOMAIN} {
+	import {$EDGE_TLS:tls_dns}
 
 	@jellyfin host jellyfin.{$HOME_DOMAIN}
 	handle @jellyfin {
