@@ -4,7 +4,7 @@ Infrastructure and the deploy pipeline for a Proxmox home server. Apps build the
 
 ```
 app repo ──calls──► .github/workflows/deploy.yml (this repo)
-                     build job: docker build ─► ghcr.io/<owner>/<app>:<sha>
+                     build job: docker build ─► ghcr.io/<owner>/<app>:<build tag>
                      deploy job: join tailnet as tag:ci (OIDC, no stored secret)
                                  ssh deploy@<guest> ─► forced command: home-deploy <app> "<request>"
                                                         check compose ─► pull ─► backup ─► migrate ─► up ─► health
@@ -51,7 +51,7 @@ jobs:
       ENV_FILE: ${{ secrets.ENV_FILE }}                       # the app's secret .env lines
 ```
 
-Inputs: `app` (required), `compose-file`, `context`, `dockerfile`, `image` (default `ghcr.io/<calling repo>`), `platforms`, `config` (non-secret `.env` lines) and `deploy`. Secrets are passed by name. The image is tagged with the commit SHA and `latest`, and the compose file should use `${IMAGE_TAG}`.
+Inputs: `app` (required), `compose-file`, `context`, `dockerfile`, `image` (default `ghcr.io/<calling repo>`), `platforms`, `config` (non-secret `.env` lines) and `deploy`. Secrets are passed by name. The image is pushed with its build tag, `<sha>-<run_number>-<run_attempt>`, and `latest`, so a re-run never replaces an image. The compose file should use `${IMAGE_TAG}`, which the deploy sets to the build tag. Re-running only the deploy job deploys the same build again. The workflow outputs `image` and `tag`.
 
 The deploy job runs only on the caller's `main`: the Tailscale trust credential accepts GitHub tokens whose subject is `repo:carlosz44/*:ref:refs/heads/main` and whose `job_workflow_ref` is this workflow on `main`. Each caller passes the credential's client ID and audience as the `TS_CLIENT_ID` and `TS_AUDIENCE` secrets. Tailscale doesn't treat them as secret, but kept out of this public workflow, a stranger who calls it has no credential to try, and public logs mask them.
 

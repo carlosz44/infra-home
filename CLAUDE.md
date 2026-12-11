@@ -17,7 +17,7 @@ Adds to `~/Dev/CLAUDE.md` and never contradicts it.
 
 ## How it fits together
 
-- An app repo calls `.github/workflows/deploy.yml@main`. Build pushes `ghcr.io/<owner>/<app>:<sha>`. Deploy joins the tailnet as an ephemeral `tag:ci` node through OIDC, then SSHes to the guest as `deploy`.
+- An app repo calls `.github/workflows/deploy.yml@main`. Build pushes `ghcr.io/<owner>/<app>:<sha>-<run_number>-<run_attempt>`, the build tag, which deploy hands to `home-deploy`. Deploy joins the tailnet as an ephemeral `tag:ci` node through OIDC, then SSHes to the guest as `deploy`.
 - Each app has its own deploy key, bound by a forced command to `sudo home-deploy <app> "<request>"`. That script is the only way from `deploy` to root.
 - `home-deploy` checks the compose file with `host/policy.jq`, pulls with the job's short-lived token, runs the `backup` and `migrate` hooks, starts the stack, checks health on the local port and then through edge, and rolls back the containers on failure.
 - Edge's Caddy routes each app's hostname to `<guest-ip>:<port>`. The Proxmox VM firewall lets only edge reach the app ports, because Docker bypasses ufw.
