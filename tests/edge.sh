@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016,SC2034
-# Tests for edge: builds its image, checks the pins, validates the Caddyfile, then runs the stack with stand-ins. Needs Docker.
+# Tests for edge: builds its image, checks the pins, the rendered compose file and the Caddyfile, then runs the stack with stand-ins. Needs Docker and jq.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 edge=$root/edge
 image="edge-test-caddy"
-home=$(sed -n 's/^HOME_DOMAIN=//p' "$root/tests/edge/env")
+env_file=$root/tests/edge/env
+value() { sed -n "s/^$1=//p" "$env_file"; }
+home=$(value HOME_DOMAIN)
+familia=$(value FAMILIA_NAME)
 failures=0
 
 pass() { printf 'ok   %s\n' "$1"; }
@@ -15,7 +18,7 @@ check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 
 compose() {
   docker compose -p edge-test -f "$edge/compose.yaml" -f "$root/tests/edge/compose.yaml" \
-    --env-file "$root/tests/edge/env" "$@"
+    --env-file "$env_file" "$@"
 }
 
 tmp=$(mktemp -d)
@@ -34,40 +37,55 @@ check "pins: the runtime image names the builder's version" '[[ $runtime == "$bu
 check "pins: the Cloudflare DNS module names an exact version" '[[ $module =~ $semver ]]'
 check "modules: the only module added is Cloudflare's DNS provider" '[[ $(grep -E "^[a-z0-9_]+(\.[a-z0-9_]+)+$" <<<"$modules") == dns.providers.cloudflare ]]'
 
-validate() {
-  docker run --rm --env-file "$root/tests/edge/env" -v "$1:/etc/caddy:ro" "$image" \
-    caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >"$tmp/validate.log" 2>&1
+docker compose -f "$edge/compose.yaml" --env-file "$env_file" config --format json >"$tmp/rendered.json"
+rendered() { jq -r "$1" "$tmp/rendered.json"; }
+rendered '.services.caddy.environment | to_entries[] | "\(.key)=\(.value)"' >"$tmp/caddy.env"
+
+published=$(rendered '[.services | to_entries[] | .key as $service | .value.ports[]? | "\($service) \(.published)->\(.target)/\(.protocol)"] | sort | join(", ")')
+check "compose: only Caddy publishes ports, 80 and 443" '[[ $published == "caddy 443->443/tcp, caddy 80->80/tcp" ]]'
+check "compose: cloudflared's image names an exact version" '[[ $(rendered .services.cloudflared.image) =~ ^cloudflare/cloudflared:[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+check "compose: cloudflared runs the tunnel from its token" '[[ $(rendered ".services.cloudflared.command | join(\" \")") == "tunnel --no-autoupdate run" && $(rendered .services.cloudflared.environment.TUNNEL_TOKEN) == "$(value TUNNEL_TOKEN)" ]]'
+check "compose: Caddy trusts cloudflared's own address" '[[ $(rendered .services.caddy.environment.CLOUDFLARED_ADDRESS) == "$(rendered .services.cloudflared.networks.default.ipv4_address)" ]]'
+
+# Caddy reads the environment compose gives it in production, with the test values.
+caddy_run() {
+  local folder=$1
+  shift
+  docker run --rm --env-file "$tmp/caddy.env" -v "$folder:/etc/caddy:ro" "$image" \
+    caddy "$@" --config /etc/caddy/Caddyfile --adapter caddyfile
 }
 
-if validate "$edge/caddy"; then
+if caddy_run "$edge/caddy" validate >"$tmp/validate.log" 2>&1; then
   pass "caddyfile: validates with the test values"
 else
   fail "caddyfile: validates with the test values"
   cat "$tmp/validate.log"
 fi
 
-docker run --rm --env-file "$root/tests/edge/env" -v "$edge/caddy:/etc/caddy:ro" "$image" \
-  caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile >"$tmp/adapted.json" 2>/dev/null
+caddy_run "$edge/caddy" adapt >"$tmp/adapted.json" 2>/dev/null
 check "caddyfile: without EDGE_TLS, certificates come only from the DNS challenge" 'grep -q "\"name\":\"cloudflare\"" "$tmp/adapted.json" && ! grep -q "\"module\":\"internal\"" "$tmp/adapted.json"'
 
 mkdir "$tmp/broken"
 cp "$edge/caddy/Caddyfile" "$tmp/broken/Caddyfile"
 printf '\nbroken.example.test {\n\tno_such_directive\n}\n' >>"$tmp/broken/Caddyfile"
-check "caddyfile: an unknown directive fails validation" '! validate "$tmp/broken" && grep -q no_such_directive "$tmp/validate.log"'
-
-docker compose -f "$edge/compose.yaml" --env-file "$root/tests/edge/env" config --format json >"$tmp/rendered.json"
-rendered() { jq -r "$1" "$tmp/rendered.json"; }
-published=$(rendered '[.services | to_entries[] | .key as $service | .value.ports[]? | "\($service) \(.published)->\(.target)/\(.protocol)"] | sort | join(", ")')
-check "compose: only Caddy publishes ports, 80 and 443" '[[ $published == "caddy 443->443/tcp, caddy 80->80/tcp" ]]'
-check "compose: cloudflared's image names an exact version" '[[ $(rendered .services.cloudflared.image) =~ ^cloudflare/cloudflared:[0-9]+\.[0-9]+\.[0-9]+$ ]]'
-check "compose: cloudflared runs the tunnel from its token" '[[ $(rendered ".services.cloudflared.command | join(\" \")") == "tunnel --no-autoupdate run" && $(rendered .services.cloudflared.environment.TUNNEL_TOKEN) == "$(sed -n "s/^TUNNEL_TOKEN=//p" "$root/tests/edge/env")" ]]'
+check "caddyfile: an unknown directive fails validation" '! caddy_run "$tmp/broken" validate >"$tmp/validate.log" 2>&1 && grep -q no_such_directive "$tmp/validate.log"'
 
 # Each request reaches Caddy by its service name, on the URL's own port.
-lan_curl() { compose exec -T lan curl -sk --max-time 5 --connect-to ::caddy: "$@"; }
+from() {
+  local client=$1
+  shift
+  compose exec -T "$client" curl -sk --max-time 5 --connect-to ::caddy: "$@"
+}
 
 header() {
   tr -d '\r' <"$1" | awk -v name="$2" 'NF == 0 { exit } tolower($1) == tolower(name) ":" { sub(/^[^:]*: */, ""); print }'
 }
+
+# The stand-in upstream writes the request headers it received into its body.
+seen() {
+  tr -d '\r' <"$1" | awk -v name="$2" 'NF == 0 { body = 1; next } body && tolower($1) == tolower(name) ":" { sub(/^[^:]*: */, ""); print }'
+}
+from_upstream() { grep -q "^x-via-tunnel:" "$1"; }
 
 compose down --volumes --remove-orphans >/dev/null 2>&1
 if ! compose up --detach --no-build --quiet-pull >"$tmp/up.log" 2>&1; then
@@ -76,17 +94,39 @@ if ! compose up --detach --no-build --quiet-pull >"$tmp/up.log" 2>&1; then
   exit 1
 fi
 
-for _ in $(seq 30); do
-  lan_curl --fail --output /dev/null "https://shed.$home/" && break
-  sleep 1
+for url in "https://shed.$home/" "https://$familia/" "https://$familia:8443/"; do
+  for _ in $(seq 30); do
+    from lan --fail --output /dev/null "$url" && break
+    sleep 1
+  done
 done
 
 tunnel_address=$(compose exec -T cloudflared hostname -i | tr -d '\r') || true
+lan_address=$(compose exec -T lan hostname -i | tr -d '\r') || true
 check "stack: the tunnel's stand-in runs at cloudflared's address" '[[ -n $tunnel_address && $tunnel_address == "$(rendered .services.cloudflared.networks.default.ipv4_address)" ]]'
 
-lan_curl -i "https://shed.$home/" >"$tmp/shed" || true
-check "shed: answers through :443 from its upstream" 'grep -q "^x-via-tunnel:" "$tmp/shed"'
+from lan -i "https://shed.$home/" >"$tmp/shed" || true
+check "shed: answers through :443 from its upstream" 'from_upstream "$tmp/shed"'
 check "shed: edge adds no security headers and keeps the upstream's X-Frame-Options" '[[ -z $(header "$tmp/shed" Strict-Transport-Security)$(header "$tmp/shed" X-Content-Type-Options)$(header "$tmp/shed" Referrer-Policy) && $(header "$tmp/shed" X-Frame-Options) == SAMEORIGIN ]]'
+
+spoofed=(-H "X-Forwarded-For: 198.51.100.9" -H "Cf-Connecting-Ip: 203.0.113.7")
+from lan -i "${spoofed[@]}" -H "X-Via-Tunnel: 1" "https://$familia/" >"$tmp/familia-lan" || true
+from cloudflared -i "${spoofed[@]}" -H "X-Via-Tunnel: 0" "https://$familia:8443/" >"$tmp/familia-tunnel" || true
+from lan -i "${spoofed[@]}" "https://$familia:8443/" >"$tmp/familia-tunnel-from-lan" || true
+
+check "familia: answers from its upstream on :443 and :8443" 'from_upstream "$tmp/familia-lan" && from_upstream "$tmp/familia-tunnel"'
+check "familia :443: the upstream sees no tunnel mark, even when the client sends one" 'from_upstream "$tmp/familia-lan" && [[ -z $(seen "$tmp/familia-lan" X-Via-Tunnel) ]]'
+check "familia :8443: the upstream sees the tunnel mark 1, whatever the client sends" '[[ $(seen "$tmp/familia-tunnel" X-Via-Tunnel) == 1 ]]'
+check "familia :443: X-Forwarded-For is the LAN client's address, ignoring what it sends" '[[ -n $lan_address && $(seen "$tmp/familia-lan" X-Forwarded-For) == "$lan_address" ]]'
+check "familia :8443: X-Forwarded-For is the visitor's address from cloudflared" '[[ $(seen "$tmp/familia-tunnel" X-Forwarded-For) == 203.0.113.7 ]]'
+check "familia :8443: Cf-Connecting-Ip counts only from cloudflared's address" '[[ -n $lan_address && $(seen "$tmp/familia-tunnel-from-lan" X-Forwarded-For) == "$lan_address" ]]'
+
+for listener in lan tunnel; do
+  check "familia via $listener: edge sets the four security headers, with one X-Frame-Options" '[[ $(header "$tmp/familia-$listener" Strict-Transport-Security) == "max-age=31536000" && $(header "$tmp/familia-$listener" X-Content-Type-Options) == nosniff && $(header "$tmp/familia-$listener" X-Frame-Options) == DENY && $(header "$tmp/familia-$listener" Referrer-Policy) == strict-origin-when-cross-origin ]]'
+done
+
+redirect=$(from lan --output /dev/null --write-out '%{http_code} %{redirect_url}' "http://$familia/") || true
+check "familia: plain HTTP redirects to https on 443" '[[ $redirect == "308 https://$familia/" ]]'
 
 if ((failures)); then
   printf '%d failed\n' "$failures"

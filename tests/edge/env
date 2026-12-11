@@ -5,3 +5,5 @@ ATLAS_HOST=upstream
 JELLYFIN_HOST=upstream
 APPS_HOST=upstream
 TUNNEL_TOKEN=edge-test-tunnel-token
+FAMILIA_NAME=familia.example.test
+HESTIA_HOST=upstream

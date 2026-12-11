@@ -22,6 +22,9 @@ services:
       ATLAS_HOST: ${ATLAS_HOST}
       JELLYFIN_HOST: ${JELLYFIN_HOST}
       APPS_HOST: ${APPS_HOST}
+      CLOUDFLARED_ADDRESS: *cloudflared-address
+      FAMILIA_NAME: ${FAMILIA_NAME}
+      HESTIA_HOST: ${HESTIA_HOST}
     volumes:
       - ./caddy:/etc/caddy:ro
       - caddy_data:/data

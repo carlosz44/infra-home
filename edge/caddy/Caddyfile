@@ -1,5 +1,10 @@
 {
 	email {$ACME_EMAIL}
+
+	servers :8443 {
+		trusted_proxies static {$CLOUDFLARED_ADDRESS}/32
+		client_ip_headers Cf-Connecting-Ip
+	}
 }
 
 (tls_dns) {
@@ -11,6 +16,30 @@
 
 (tls_internal) {
 	tls internal
+}
+
+(lan) {
+	request_header -X-Via-Tunnel
+}
+
+(tunnel) {
+	request_header X-Via-Tunnel 1
+}
+
+(security_headers) {
+	header {
+		defer
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+}
+
+(proxy) {
+	reverse_proxy {args[0]} {
+		header_up X-Forwarded-For {client_ip}
+	}
 }
 
 *.{$HOME_DOMAIN} {
@@ -38,4 +67,18 @@
 	handle {
 		respond "Not found" 404
 	}
+}
+
+{$FAMILIA_NAME}:443 {
+	import {$EDGE_TLS:tls_dns}
+	import security_headers
+	import lan
+	import proxy {$HESTIA_HOST}:8080
+}
+
+{$FAMILIA_NAME}:8443 {
+	import {$EDGE_TLS:tls_dns}
+	import security_headers
+	import tunnel
+	import proxy {$HESTIA_HOST}:8080
 }
