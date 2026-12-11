@@ -220,6 +220,13 @@ refused "a missing disk" 'rm "$disk/device"'
 refused "files already in the folder on the system disk" 'mkdir "$disk/srv/hestia" && touch "$disk/srv/hestia/stray"'
 refused "another fstab line for the folder" 'printf "UUID=x %s/srv/hestia ext4 defaults 0 2\n" "$disk" >"$disk/fstab"'
 
+fresh_disk
+data_disk hestia
+cp "$disk/fstab" "$tmp/fstab.before"
+data_disk hestia; status=$?
+check "data-disk: a second run keeps one fstab line and one drop-in" '((status == 0)) && cmp -s "$disk/fstab" "$tmp/fstab.before" && [[ $(wc -l <"$disk/fstab") -eq 1 && $(ls "$disk/dropins") == hestia-data-disk.conf ]]'
+check "data-disk: a second run formats, mounts, locks and reloads nothing" '! grep -qE "^(mkfs.ext4|chattr|mount|systemctl) " "$tmp/disk.log" && grep -q "kept" "$tmp/disk.out"'
+
 if ((failures)); then
   printf '%d failed\n' "$failures"
   exit 1

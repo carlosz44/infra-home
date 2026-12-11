@@ -46,12 +46,21 @@ else
   echo "kept the ext4 filesystem on $device and its data"
 fi
 
-fstab_line >>"$fstab"
+[[ -n $listed ]] || fstab_line >>"$fstab"
 mkdir -p "$target"
-chattr +i "$target"
-mount "$target"
-echo "mounted $device at $target"
+if mountpoint -q "$target"; then
+  echo "$target is already mounted"
+else
+  # Only the empty mount point is locked, so nothing can land on the system disk without the data disk.
+  chattr +i "$target"
+  mount "$target"
+  echo "mounted $device at $target"
+fi
 
-mkdir -p "$dropin_dir"
-printf '[Unit]\nRequiresMountsFor=%s\n' "$target" >"$dropin_dir/$app-data-disk.conf"
-systemctl daemon-reload
+dropin=$dropin_dir/$app-data-disk.conf
+wanted=$(printf '[Unit]\nRequiresMountsFor=%s' "$target")
+if [[ ! -f $dropin || $(<"$dropin") != "$wanted" ]]; then
+  mkdir -p "$dropin_dir"
+  printf '%s\n' "$wanted" >"$dropin"
+  systemctl daemon-reload
+fi
