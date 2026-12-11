@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016,SC2034
-# Tests for the compose policy and home-deploy's helpers. Needs bash, jq and the docker compose CLI.
+# Tests for the compose policy, home-deploy, new-vm.sh, data-disk.sh and the guests' firewalls.
+# Needs bash, jq and the docker compose CLI.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -92,7 +93,8 @@ deploy_cmd() {
     bash "$root/host/home-deploy" demo "$1" <"${2:-/dev/null}" >"$flow/out" 2>&1
 }
 tag_now() { sed -n 's/^IMAGE_TAG=//p' "$flow/srv/demo/.env" | tail -n 1; }
-line_of() { grep -n -m 1 -e "$1" "$FAKE_LOG" | cut -d: -f1; }
+line_in() { grep -n -m 1 -e "$2" "$1" | cut -d: -f1; }
+line_of() { line_in "$FAKE_LOG" "$1"; }
 last_history() { tail -n 1 "$flow/srv/demo/.deploy/history"; }
 
 deploy_cmd upload-compose "$fixtures/good.yaml"
@@ -160,17 +162,22 @@ check "clean-up: a failed removal still deploys and names the image it kept" '((
 
 new_vm() {
   : >"$tmp/qm.log"
-  env PATH="$root/tests/stubs:$PATH" FAKE_LOG="$tmp/qm.log" STORAGE=vmdata LAN_PREFIX=192.0.2 LAN_GATEWAY=192.0.2.1 \
+  env PATH="$root/tests/stubs:$PATH" FAKE_LOG="$tmp/qm.log" STORAGE=store LAN_PREFIX=192.0.2 LAN_GATEWAY=192.0.2.1 \
     "$root/proxmox/new-vm.sh" "$@" >/dev/null 2>&1
 }
-qm_line() { grep -n -m1 -e "$1" "$tmp/qm.log" | cut -d: -f1; }
+disk_options=$(sed -n 's/.*debian-13-home\.qcow2,\([^"]*\)".*/\1/p' "$root/proxmox/make-template.sh")
 
 new_vm hestia 40 2 4096 32 64; status=$?
-check "new-vm: a sixth argument adds a data disk as scsi1, on the same storage with the system disk's options" '((status == 0)) && grep -qx -- "set 140 --scsi1 vmdata:64,discard=on,ssd=1,iothread=1" "$tmp/qm.log"'
-check "new-vm: the data disk is added after the resize and before the start" '(($(qm_line "^resize 140") < $(qm_line "scsi1") && $(qm_line "scsi1") < $(qm_line "^start 140")))'
+check "new-vm: a sixth argument adds a data disk as scsi1, on the same storage with the system disk's options" '((status == 0)) && [[ -n $disk_options ]] && grep -qx -- "set 140 --scsi1 store:64,$disk_options" "$tmp/qm.log"'
+check "new-vm: the data disk is added after the resize and before the start" '(($(line_in "$tmp/qm.log" "^resize 140") < $(line_in "$tmp/qm.log" scsi1) && $(line_in "$tmp/qm.log" scsi1) < $(line_in "$tmp/qm.log" "^start 140")))'
+
+export FAKE_QM_FAIL=--scsi1
+new_vm hestia 40 2 4096 32 64; status=$?
+unset FAKE_QM_FAIL
+check "new-vm: a step that fails after the clone removes the half-built VM" '((status != 0)) && (($(line_in "$tmp/qm.log" "^clone ") < $(line_in "$tmp/qm.log" "^destroy 140"))) && ! grep -q "^start 140" "$tmp/qm.log"'
 
 new_vm shed 42 1 1024 16; status=$?
-check "new-vm: without a sixth argument it adds no second disk" '((status == 0)) && grep -q "^start 142" "$tmp/qm.log" && ! grep -q scsi1 "$tmp/qm.log"'
+check "new-vm: without a sixth argument it adds no data disk" '((status == 0)) && grep -q "^start 142" "$tmp/qm.log" && ! grep -q scsi1 "$tmp/qm.log"'
 
 for size in 64G 0 -1 x; do
   new_vm hestia 40 2 4096 32 "$size"; status=$?
@@ -178,7 +185,10 @@ for size in 64G 0 -1 x; do
 done
 
 disk=$tmp/disk
+new_uuid=00000000-0000-4000-8000-000000000001
+kept_uuid=11111111-1111-4111-8111-111111111111
 fresh_disk() {
+  unset FAKE_BLKID_EXIT
   rm -rf "$disk"
   mkdir -p "$disk/srv"
   : >"$disk/fstab"
@@ -187,21 +197,18 @@ fresh_disk() {
 }
 data_disk() {
   : >"$tmp/disk.log"
-  env PATH="$root/tests/stubs:$PATH" FAKE_LOG="$tmp/disk.log" FAKE_DISK="$disk" DATA_DISK_DEVICE="$disk/device" \
+  env PATH="$root/tests/stubs:$PATH" FAKE_LOG="$tmp/disk.log" FAKE_DISK="$disk" FAKE_NEW_UUID="$new_uuid" DATA_DISK_DEVICE="$disk/device" \
     DATA_DISK_SRV="$disk/srv" DATA_DISK_FSTAB="$disk/fstab" DATA_DISK_DROPIN_DIR="$disk/dropins" \
     "$root/host/data-disk.sh" "$@" >"$tmp/disk.out" 2>&1
 }
-disk_line() { grep -n -m1 -e "$1" "$tmp/disk.log" | cut -d: -f1; }
-new_uuid=00000000-0000-4000-8000-000000000001
 
 fresh_disk
 data_disk hestia; status=$?
 check "data-disk: a blank disk gets ext4, labelled for the app" '((status == 0)) && grep -qx "mkfs.ext4 -q -L hestia-data $disk/device" "$tmp/disk.log"'
 check "data-disk: fstab mounts it by UUID with nofail" '[[ $(cat "$disk/fstab") == "UUID=$new_uuid $disk/srv/hestia ext4 defaults,nofail 0 2" ]]'
-check "data-disk: the empty mount point is made unwritable, then the disk is mounted" '[[ -d $disk/srv/hestia ]] && (($(disk_line "^chattr +i $disk/srv/hestia$") < $(disk_line "^mount $disk/srv/hestia$")))'
+check "data-disk: the empty mount point is made unwritable, then the disk is mounted" '[[ -d $disk/srv/hestia ]] && (($(line_in "$tmp/disk.log" "^chattr +i $disk/srv/hestia$") < $(line_in "$tmp/disk.log" "^mount $disk/srv/hestia$")))'
 check "data-disk: Docker requires the mount" '[[ $(cat "$disk/dropins/hestia-data-disk.conf") == $'"'"'[Unit]\nRequiresMountsFor='"'"'"$disk/srv/hestia" ]] && grep -qx "systemctl daemon-reload" "$tmp/disk.log"'
 
-kept_uuid=11111111-1111-4111-8111-111111111111
 fresh_disk
 printf 'UUID=%s\nTYPE=ext4\n' "$kept_uuid" >"$disk/probe"
 data_disk hestia; status=$?
@@ -211,14 +218,21 @@ refused() {
   fresh_disk
   eval "$2"
   cp "$disk/fstab" "$tmp/fstab.before"
+  find "$disk/srv" | sort >"$tmp/srv.before"
   data_disk hestia; status=$?
-  check "data-disk: refuses $1, changing nothing" '((status != 0)) && [[ -s $tmp/disk.out ]] && cmp -s "$disk/fstab" "$tmp/fstab.before" && [[ ! -e $disk/dropins ]] && ! grep -qE "^(mkfs.ext4|chattr|mount|systemctl) " "$tmp/disk.log"'
+  check "data-disk: refuses $1, changing nothing" '((status != 0)) && [[ -s $tmp/disk.out ]] && cmp -s "$disk/fstab" "$tmp/fstab.before" && [[ $(find "$disk/srv" | sort) == "$(cat "$tmp/srv.before")" && ! -e $disk/dropins ]] && ! grep -qE "^(mkfs.ext4|chattr|mount|systemctl) " "$tmp/disk.log"'
 }
 refused "a disk with a partition table" 'printf "PTUUID=x\nPTTYPE=gpt\n" >"$disk/probe"'
 refused "a disk with another filesystem" 'printf "UUID=x\nTYPE=xfs\n" >"$disk/probe"'
 refused "a missing disk" 'rm "$disk/device"'
 refused "files already in the folder on the system disk" 'mkdir "$disk/srv/hestia" && touch "$disk/srv/hestia/stray"'
 refused "another fstab line for the folder" 'printf "UUID=x %s/srv/hestia ext4 defaults 0 2\n" "$disk" >"$disk/fstab"'
+refused "a file where the folder should be" 'touch "$disk/srv/hestia"'
+refused "a disk it can't read" 'chmod 000 "$disk/device"'
+refused "a disk blkid can't make sense of" 'export FAKE_BLKID_EXIT=8'
+refused "the data disk mounted by hand, with the folder underneath never locked" 'printf "UUID=%s\nTYPE=ext4\n" "$kept_uuid" >"$disk/probe" && echo "$kept_uuid" >"$disk/mounted"'
+refused "another disk mounted at the folder" 'printf "UUID=%s\nTYPE=ext4\n" "$kept_uuid" >"$disk/probe" && printf "UUID=%s %s/srv/hestia ext4 defaults,nofail 0 2\n" "$kept_uuid" "$disk" >"$disk/fstab" && echo other >"$disk/mounted"'
+unset FAKE_BLKID_EXIT
 
 fresh_disk
 data_disk hestia
@@ -226,6 +240,11 @@ cp "$disk/fstab" "$tmp/fstab.before"
 data_disk hestia; status=$?
 check "data-disk: a second run keeps one fstab line and one drop-in" '((status == 0)) && cmp -s "$disk/fstab" "$tmp/fstab.before" && [[ $(wc -l <"$disk/fstab") -eq 1 && $(ls "$disk/dropins") == hestia-data-disk.conf ]]'
 check "data-disk: a second run formats, mounts, locks and reloads nothing" '! grep -qE "^(mkfs.ext4|chattr|mount|systemctl) " "$tmp/disk.log" && grep -q "kept" "$tmp/disk.out"'
+
+rm "$disk/mounted"
+: >"$disk/fstab"
+data_disk hestia; status=$?
+check "data-disk: a run that adds the fstab line back reloads systemd before mounting" '((status == 0)) && [[ $(wc -l <"$disk/fstab") -eq 1 ]] && (($(line_in "$tmp/disk.log" "^systemctl daemon-reload") < $(line_in "$tmp/disk.log" "^mount ")))'
 
 check "firewall: hestia's guest opens only 8080, to edge, and otherwise matches the apps guest" '[[ -f $root/proxmox/hestia.fw ]] && grep -qx "IN ACCEPT -source edge -p tcp -dport 8080 -log nolog" "$root/proxmox/hestia.fw" && [[ $(sed "s/-dport 8080 /-dport 3001:3010 /" "$root/proxmox/hestia.fw") == "$(cat "$root/proxmox/apps.fw")" ]]'
 

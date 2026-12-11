@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_LOG"
-case $1 in
-  status) exit "${FAKE_QM_STATUS_EXIT:-2}" ;;
-esac
-exit 0
+[[ $1 != status ]] || exit 2
+[[ -z ${FAKE_QM_FAIL:-} || " $* " != *" $FAKE_QM_FAIL "* ]] || exit 1

@@ -25,11 +25,13 @@ if qm status "$id" >/dev/null 2>&1; then
 fi
 
 qm clone "$TEMPLATE_ID" "$id" --name "$name" --full 1 --storage "$STORAGE"
+trap 'echo "a step failed: removing VM $id" >&2; qm destroy "$id"' ERR
 qm set "$id" --cores "$cores" --memory "$memory" --onboot 1 \
   --ipconfig0 "ip=$LAN_PREFIX.$octet/24,gw=$LAN_GATEWAY" --nameserver "$LAN_GATEWAY"
 qm resize "$id" scsi0 "${disk}G"
 if [[ -n $data_disk ]]; then
   qm set "$id" --scsi1 "$STORAGE:$data_disk,discard=on,ssd=1,iothread=1"
 fi
+trap - ERR
 qm start "$id"
 echo "VM $id ($name) is booting at $LAN_PREFIX.$octet"
