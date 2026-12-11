@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+printf 'mount %s\n' "$*" >>"$FAKE_LOG"
+touch "$FAKE_DISK/mounted"

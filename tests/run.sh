@@ -177,6 +177,30 @@ for size in 64G 0 -1 x; do
   check "new-vm: data disk size '$size' fails before any VM is created" '((status != 0)) && ! grep -q "^clone" "$tmp/qm.log"'
 done
 
+disk=$tmp/disk
+fresh_disk() {
+  rm -rf "$disk"
+  mkdir -p "$disk/srv"
+  : >"$disk/fstab"
+  : >"$disk/probe"
+  touch "$disk/device"
+}
+data_disk() {
+  : >"$tmp/disk.log"
+  env PATH="$root/tests/stubs:$PATH" FAKE_LOG="$tmp/disk.log" FAKE_DISK="$disk" DATA_DISK_DEVICE="$disk/device" \
+    DATA_DISK_SRV="$disk/srv" DATA_DISK_FSTAB="$disk/fstab" DATA_DISK_DROPIN_DIR="$disk/dropins" \
+    "$root/host/data-disk.sh" "$@" >"$tmp/disk.out" 2>&1
+}
+disk_line() { grep -n -m1 -e "$1" "$tmp/disk.log" | cut -d: -f1; }
+new_uuid=00000000-0000-4000-8000-000000000001
+
+fresh_disk
+data_disk hestia; status=$?
+check "data-disk: a blank disk gets ext4, labelled for the app" '((status == 0)) && grep -qx "mkfs.ext4 -q -L hestia-data $disk/device" "$tmp/disk.log"'
+check "data-disk: fstab mounts it by UUID with nofail" '[[ $(cat "$disk/fstab") == "UUID=$new_uuid $disk/srv/hestia ext4 defaults,nofail 0 2" ]]'
+check "data-disk: the empty mount point is made unwritable, then the disk is mounted" '[[ -d $disk/srv/hestia ]] && (($(disk_line "^chattr +i $disk/srv/hestia$") < $(disk_line "^mount $disk/srv/hestia$")))'
+check "data-disk: Docker requires the mount" '[[ $(cat "$disk/dropins/hestia-data-disk.conf") == $'"'"'[Unit]\nRequiresMountsFor='"'"'"$disk/srv/hestia" ]] && grep -qx "systemctl daemon-reload" "$tmp/disk.log"'
+
 if ((failures)); then
   printf '%d failed\n' "$failures"
   exit 1

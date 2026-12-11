@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+printf 'chattr %s\n' "$*" >>"$FAKE_LOG"
