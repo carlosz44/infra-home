@@ -201,6 +201,25 @@ check "data-disk: fstab mounts it by UUID with nofail" '[[ $(cat "$disk/fstab") 
 check "data-disk: the empty mount point is made unwritable, then the disk is mounted" '[[ -d $disk/srv/hestia ]] && (($(disk_line "^chattr +i $disk/srv/hestia$") < $(disk_line "^mount $disk/srv/hestia$")))'
 check "data-disk: Docker requires the mount" '[[ $(cat "$disk/dropins/hestia-data-disk.conf") == $'"'"'[Unit]\nRequiresMountsFor='"'"'"$disk/srv/hestia" ]] && grep -qx "systemctl daemon-reload" "$tmp/disk.log"'
 
+kept_uuid=11111111-1111-4111-8111-111111111111
+fresh_disk
+printf 'UUID=%s\nTYPE=ext4\n' "$kept_uuid" >"$disk/probe"
+data_disk hestia; status=$?
+check "data-disk: an ext4 disk is kept, mounted by its UUID, and the script says so" '((status == 0)) && ! grep -q "^mkfs.ext4" "$tmp/disk.log" && grep -q "kept" "$tmp/disk.out" && [[ $(cat "$disk/fstab") == "UUID=$kept_uuid $disk/srv/hestia ext4 defaults,nofail 0 2" ]] && grep -qx "mount $disk/srv/hestia" "$tmp/disk.log"'
+
+refused() {
+  fresh_disk
+  eval "$2"
+  cp "$disk/fstab" "$tmp/fstab.before"
+  data_disk hestia; status=$?
+  check "data-disk: refuses $1, changing nothing" '((status != 0)) && [[ -s $tmp/disk.out ]] && cmp -s "$disk/fstab" "$tmp/fstab.before" && [[ ! -e $disk/dropins ]] && ! grep -qE "^(mkfs.ext4|chattr|mount|systemctl) " "$tmp/disk.log"'
+}
+refused "a disk with a partition table" 'printf "PTUUID=x\nPTTYPE=gpt\n" >"$disk/probe"'
+refused "a disk with another filesystem" 'printf "UUID=x\nTYPE=xfs\n" >"$disk/probe"'
+refused "a missing disk" 'rm "$disk/device"'
+refused "files already in the folder on the system disk" 'mkdir "$disk/srv/hestia" && touch "$disk/srv/hestia/stray"'
+refused "another fstab line for the folder" 'printf "UUID=x %s/srv/hestia ext4 defaults 0 2\n" "$disk" >"$disk/fstab"'
+
 if ((failures)); then
   printf '%d failed\n' "$failures"
   exit 1
