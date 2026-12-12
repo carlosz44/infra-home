@@ -23,6 +23,7 @@ Adds to `~/Dev/CLAUDE.md` and never contradicts it.
 - `home-deploy` checks the compose file with `host/policy.jq`, pulls with the job's short-lived token, runs the `backup` and `migrate` hooks, starts the stack, checks health on the local port, removes the app's builds except the running and previous ones, checks health through edge, and rolls back the containers on failure.
 - Edge's Caddy routes each app's hostname to `<guest-ip>:<port>`. The Proxmox VM firewall lets only edge reach the app ports, because Docker bypasses ufw.
 - Edge runs `edge/` from a read-only clone at `/opt/infra-home`, with real values only in `edge/.env` there. A merged change reaches it by hand: `git pull`, then the compose commands in the README's "On edge".
+- A guest whose data lives on its own disk, like hestia, gets it as `scsi1` from `new-vm.sh`'s sixth argument, and `host/data-disk.sh` mounts it at `/srv/<app>` before `install-deploy.sh`. A rebuild parks that disk on a placeholder VM first, because `qm destroy` deletes every attached disk.
 - Edge also runs cloudflared and Pocket ID. The tunnel reaches Caddy only on `:8443`, which trusts `Cf-Connecting-Ip` from cloudflared's fixed address alone, and serves only `familia` and `auth`.
 
 ## Guardrails

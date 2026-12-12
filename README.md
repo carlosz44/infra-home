@@ -85,7 +85,7 @@ Edge runs three containers from `edge/`:
 
 - `caddy` publishes 80 and 443 to the LAN. Its `:8443` listener exists only on edge's Docker network, for cloudflared.
 - `cloudflared` runs the remotely managed tunnel from `TUNNEL_TOKEN`, with no ports. Each of the tunnel's public hostnames points at `https://caddy:8443`, with that hostname as its Origin Server Name and TLS verification on. Without the name, cloudflared asks Caddy for a certificate for `caddy`, which it doesn't have.
-- `pocket-id` is the passkey sign-in for Hestia and Cloudflare Access. Its data lives in the named volume `pocket_id_data`, and its encryption key only in `edge/.env`.
+- `pocket-id` is the passkey sign-in for Hestia and Cloudflare Access. Its data lives in the named volume `pocket_id_data`, which Proxmox's nightly backup of edge covers. Its encryption key lives in `edge/.env`, never in git. Keep a copy of the key outside edge, because a restored volume can't be read without it.
 
 | Site | Listeners | Upstream | What edge adds |
 |---|---|---|---|
@@ -95,7 +95,7 @@ Edge runs three containers from `edge/`:
 
 Caddy and cloudflared have fixed addresses on edge's Docker network, set once at the top of `edge/compose.yaml`. On `:8443`, Caddy takes the visitor's address from `Cf-Connecting-Ip` only when the request comes from cloudflared's address. `:443` trusts no proxy. Every `familia` and `auth` proxy sends that address as `X-Forwarded-For`, the site's name as `X-Forwarded-Host` and `https` as `X-Forwarded-Proto`, and drops the client's `X-Forwarded-Port`, `X-Forwarded-Prefix`, `X-Real-IP`, `Forwarded` and `Cf-Connecting-Ip`, since Hestia and Pocket ID trust what Caddy sends. Pocket ID trusts only Caddy's address. The security headers are HSTS, `nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: strict-origin-when-cross-origin`, and they replace the upstream's own.
 
-Pocket ID makes its first visitor the admin. Start it with no tunnel route for `auth.<domain>`, create the admin over the LAN in the same sitting, and add the route after.
+Pocket ID makes its first visitor the admin. Start it with no tunnel route for `auth.<domain>`, create the admin over the LAN in the same sitting, and add the route after. Starting it again from empty means stopping cloudflared first, for the same reason. An admin locked out of every passkey gets a one-time sign-in link from `docker compose exec pocket-id /app/pocket-id one-time-access-token <username>`.
 
 Edge runs `edge/` from a read-only clone at `/opt/infra-home`. Real values live only in `edge/.env` there, which git ignores. Copy it from `edge/.env.example`, fill it in and `chmod 600` it. No key and no runner live on edge, so a merged change reaches it by hand, as root in `/opt/infra-home/edge`, naming the services to apply:
 
