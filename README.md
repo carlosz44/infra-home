@@ -50,9 +50,13 @@ jobs:
       DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}   # the guest's host key
       APP_URL: ${{ secrets.APP_URL }}                         # https://<app-host>.home.<domain>, checked through edge
       ENV_FILE: ${{ secrets.ENV_FILE }}                       # the app's secret .env lines
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}   # optional: the Docker Hub account pulls go through
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}         # and its read-only token
 ```
 
 Inputs: `app` (required), `compose-file`, `context`, `dockerfile`, `image` (default `ghcr.io/<calling repo>`), `platforms`, `config` (non-secret `.env` lines) and `deploy`. Secrets are passed by name. The image is pushed with its build tag, `<sha>-<run_number>-<run_attempt>`, and `latest`, so a re-run never replaces an image. The compose file should use `${IMAGE_TAG}`, which the deploy sets to the build tag. Re-running only the deploy job deploys the same build again. The workflow outputs `image` and `tag`.
+
+With `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, the build logs in to Docker Hub before setting up buildx, whose own image comes from there, so every pull goes through that account. Without them, pulls use the runner's own Docker Hub login. The token needs only the "Repo Public Read-only" permission. This repo's Check workflow logs in the same way, from its own secrets.
 
 The deploy job runs only on the caller's `main`: the Tailscale trust credential accepts GitHub tokens whose subject is `repo:carlosz44/*:ref:refs/heads/main` and whose `job_workflow_ref` is this workflow on `main`. Each caller passes the credential's client ID and audience as the `TS_CLIENT_ID` and `TS_AUDIENCE` secrets. Tailscale doesn't treat them as secret, but kept out of this public workflow, a stranger who calls it has no credential to try, and public logs mask them.
 
