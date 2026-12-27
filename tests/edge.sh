@@ -156,6 +156,12 @@ for listener in lan tunnel; do
   check "auth via $listener: edge sets the four security headers, with one X-Frame-Options" 'security_headers "$tmp/auth-$listener"'
 done
 
+# Compared byte by byte, because a setting Pocket ID doesn't know leaves its own logo and font, without an error.
+asset() { from cloudflared "${visitor[@]}" --fail "https://$auth:8443/api/application-assets/$1" | cmp -s - "$edge/pocket-id/$2"; }
+check "auth :8443: the sign-in page gets edge's logo, favicon, background and title font" 'asset "logo?light=true" logo.svg && asset "logo?light=false" logo.svg && asset favicon logo.svg && asset background background.png && asset font press-start-2p.woff2'
+look=$(from cloudflared "${visitor[@]}" "https://$auth:8443/api/application-configuration" | jq -c 'map({(.key): .value}) | add | .appearance |= fromjson') || true
+check "auth :8443: Pocket ID takes the name and the look compose gives it" '[[ $(jq -r .appName <<<"$look") == "$(pocket environment.APP_NAME)" ]] && jq -e --argjson look "$(pocket environment.APPEARANCE)" ".appearance | contains(\$look)" <<<"$look" >/dev/null'
+
 check "auth :443: the admin API reaches Pocket ID, which asks for a session" '[[ $(status lan "https://$auth/api/admin/users") == 401 ]]'
 # Caddy's own 404 has no body, so no Content-Type, unlike Pocket ID's.
 blocked() { [[ $(from cloudflared "${visitor[@]}" --output /dev/null --write-out '%{http_code} %{content_type}' "https://$auth:8443$1") == "404 " ]]; }

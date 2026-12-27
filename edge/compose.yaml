@@ -49,14 +49,33 @@ services:
     logging: *logging
 
   pocket-id:
-    image: ghcr.io/pocket-id/pocket-id:v3.0.0
+    image: ghcr.io/pocket-id/pocket-id:v3.5.0
     restart: unless-stopped
     environment:
       APP_URL: https://${AUTH_NAME}
       TRUST_PROXY: *caddy-address
       ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY}
       ANALYTICS_DISABLED: "true"
+      APP_NAME: Casa
+      APPEARANCE: >-
+        {
+          "layout": "sidebar",
+          "signInLayout": "panel",
+          "surfaces": {
+            "light": {"background": "#a4e4fc", "sidebar": "#a4e4fc", "surface": "#fcfcfc"},
+            "dark": {"background": "#14144c", "sidebar": "#14144c", "surface": "#000000"}
+          },
+          "primary": "#0038c8",
+          "radius": 0,
+          "animations": false
+        }
+      LOGO_LIGHT_PATH: /etc/pocket-id/logo.svg
+      LOGO_DARK_PATH: /etc/pocket-id/logo.svg
+      FAVICON_PATH: /etc/pocket-id/logo.svg
+      BACKGROUND_IMAGE_PATH: /etc/pocket-id/background.png
+      FONT_PATH: /etc/pocket-id/press-start-2p.woff2
     volumes:
+      - ./pocket-id:/etc/pocket-id:ro
       - pocket_id_data:/app/data
       - pocket_id_cache:/app/cache
     mem_limit: 256m
