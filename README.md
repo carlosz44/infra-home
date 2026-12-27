@@ -101,6 +101,8 @@ Caddy and cloudflared have fixed addresses on edge's Docker network, set once at
 
 Pocket ID makes its first visitor the admin. Start it with no tunnel route for `auth.<domain>`, create the admin over the LAN in the same sitting, and add the route after. Starting it again from empty means stopping cloudflared first, for the same reason. An admin locked out of every passkey gets a one-time sign-in link from `docker compose exec pocket-id /app/pocket-id one-time-access-token <username>`.
 
+Pocket ID's look is in this repo, so one started from empty keeps it: `APP_NAME` and `APPEARANCE` in `edge/compose.yaml`, and the logo, background and title font in `edge/pocket-id/`. The Appearance tab in its admin pages only previews changes, and its copy button gives the JSON for `APPEARANCE`. An app's own logo has no such setting. It is uploaded by hand to the app's client, for light and dark, and Hestia's is `edge/pocket-id/hestia.svg`.
+
 Edge runs `edge/` from a read-only clone at `/opt/infra-home`. Real values live only in `edge/.env` there, which git ignores. Copy it from `edge/.env.example`, fill it in and `chmod 600` it. No key and no runner live on edge, so a merged change reaches it by hand, as root in `/opt/infra-home/edge`, naming the services to apply:
 
 ```sh
@@ -110,6 +112,18 @@ docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
 ```
 
 Add `cloudflared` to the `up` line once `edge/.env` has its token. Without it, cloudflared would restart over and over. `up` rebuilds and restarts only what changed. A change to a service's environment recreates it, and recreating Caddy blinks every site. The reload makes Caddy read a changed Caddyfile without a restart, and keeps the running config if the new one doesn't load. Compose mounts the whole `edge/caddy/` folder, because a single bind-mounted file keeps showing the old file after `git pull` replaces it.
+
+A new Pocket ID version can mark its data so that an older one won't start on it, and neither `ALLOW_DOWNGRADE` nor importing an export undoes that. So a version change starts with a copy of the stopped volume:
+
+```sh
+git -C /opt/infra-home pull
+docker compose pull pocket-id
+docker compose stop pocket-id
+tar -C "$(docker volume inspect --format '{{.Mountpoint}}' edge_pocket_id_data)" -czf /root/pocket-id-data.tgz .
+docker compose up -d pocket-id
+```
+
+Going back means the old image with that copy in an emptied volume.
 
 ## Tests
 
